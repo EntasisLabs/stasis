@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
 use crate::application::runtime::job_context::{JobConsumeError, JobContext, JobResult};
 use crate::application::runtime::job_lifecycle::JobLifecycleEvent;
+use crate::application::telemetry::propagation::W3cTraceIds;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{Job, NewJob};
 use crate::domain::runtime::typed_contract::{RetryPolicy, StasisJob, TypedJobEnvelope};
@@ -174,6 +175,7 @@ pub struct TypedEnqueueBuilder<T> {
     scheduled_at: Option<DateTime<Utc>>,
     clock: Arc<dyn Clock>,
     id_generator: Arc<dyn IdGenerator>,
+    trace_ids: Arc<W3cTraceIds>,
     job_store: Arc<dyn JobStore>,
 }
 
@@ -182,6 +184,7 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         payload: T,
         clock: Arc<dyn Clock>,
         id_generator: Arc<dyn IdGenerator>,
+        trace_ids: Arc<W3cTraceIds>,
         job_store: Arc<dyn JobStore>,
     ) -> Self {
         let declared = T::declaration();
@@ -197,6 +200,7 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             scheduled_at: None,
             clock,
             id_generator,
+            trace_ids,
             job_store,
         }
     }
@@ -272,7 +276,7 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
                     idempotency_key,
                     correlation_id,
                     causation_id: "stasis-client".into(),
-                    trace_id: crate::application::telemetry::propagation::generate_w3c_trace_id(),
+                    trace_id: self.trace_ids.next(self.clock.now()),
                     input_provenance: self.input_provenance,
                     placement: self.placement,
                     scheduled_at,

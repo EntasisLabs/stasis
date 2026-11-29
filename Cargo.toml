@@ -41,6 +41,9 @@ all-features = false
 features = ["native"]
 targets = ["x86_64-unknown-linux-gnu"]
 
+[lints]
+workspace = true
+
 [lib]
 name = "stasis"
 
@@ -52,6 +55,9 @@ required-features = ["dashboard"]
 [workspace]
 members = [".", "stasis-macros", "stasisd", "stasis-wasm", "stasis-demo-host"]
 resolver = "2"
+
+[workspace.lints.clippy]
+disallowed_methods = "warn"
 
 [features]
 default = ["native"]

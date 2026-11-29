@@ -42,6 +42,7 @@ impl AiChatClient for LoggingChatClient {
         request: ChatRequest,
         options: Option<&ChatOptions>,
     ) -> Result<ChatResponse> {
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let started = Instant::now();
         eprintln!(
             "stasis.chat request messages={} options_present={}",
@@ -74,6 +75,7 @@ impl AiChatClient for LoggingChatClient {
         options: Option<&ChatOptions>,
         chunk_tx: Option<&mpsc::Sender<StreamDelta>>,
     ) -> Result<ChatResponse> {
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let started = Instant::now();
         eprintln!(
             "stasis.chat stream request messages={} options_present={}",
@@ -156,6 +158,7 @@ impl AiChatClient for TelemetryChatClient {
         });
 
         self.metrics.incr_counter(CHAT_REQUESTS_TOTAL, 1);
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let started = Instant::now();
         match self.inner.complete(request, options).await {
             Ok(response) => {
@@ -189,6 +192,7 @@ impl AiChatClient for TelemetryChatClient {
         });
 
         self.metrics.incr_counter(CHAT_REQUESTS_TOTAL, 1);
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let started = Instant::now();
         match self.inner.complete_stream(request, options, chunk_tx).await {
             Ok(response) => {

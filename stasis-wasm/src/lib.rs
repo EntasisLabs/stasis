@@ -1,4 +1,5 @@
 //! Browser bindings for the slim Stasis kernel.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 //!
 //! Enables an in-memory agent loop: OpenAI HTTP (`llm-openai-http`), tool-loop +
 //! Grapheme (`grapheme-wasm` 0.7.2), Locus memory + identity, and job-store replay.
@@ -12,7 +13,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::RefCell, collections::HashMap};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
@@ -425,7 +425,7 @@ impl StasisWasmClient {
                 display_name: "Stasis".into(),
                 status: "active".into(),
                 version: 1,
-                updated_at: Utc::now(),
+                updated_at: stasis::infrastructure::runtime::system_clock::SystemClock.now(),
             })
             .map_err(js_err)?;
 
@@ -744,7 +744,7 @@ impl StasisWasmClient {
                 preferences: Default::default(),
                 status: "active".into(),
                 version: 1,
-                updated_at: Utc::now(),
+                updated_at: stasis::infrastructure::runtime::system_clock::SystemClock.now(),
             })
             .map_err(js_err)?;
         self.identity
@@ -753,7 +753,7 @@ impl StasisWasmClient {
                 display_name,
                 status: "active".into(),
                 version: 1,
-                updated_at: Utc::now(),
+                updated_at: stasis::infrastructure::runtime::system_clock::SystemClock.now(),
             })
             .map_err(js_err)
     }
@@ -892,7 +892,7 @@ impl StasisWasmClient {
         job_id: String,
         source: String,
     ) -> Result<String, JsValue> {
-        let now = Utc::now();
+        let now = self.runtime.clock().now();
         self.runtime
             .enqueue(NewJob {
                 id: job_id.clone(),
@@ -922,7 +922,7 @@ impl StasisWasmClient {
         job_id: String,
         message: String,
     ) -> Result<String, JsValue> {
-        let now = Utc::now();
+        let now = self.runtime.clock().now();
         self.runtime
             .enqueue(NewJob {
                 id: job_id.clone(),

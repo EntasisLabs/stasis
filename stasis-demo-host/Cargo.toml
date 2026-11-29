@@ -17,6 +17,9 @@ path = "src/lib.rs"
 name = "stasis-demo-host"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"

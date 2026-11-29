@@ -1,5 +1,7 @@
 // Every canonical execution write is conditional in ONE native database transaction.
-// The statement clock is native DB time, not the worker's process timestamp.
+// The statement clock is Surreal `time::now()`, the trusted commit clock inside the
+// database transaction. It is intentionally not the worker [`Clock`]: Surreal's
+// client is not simulatable. Do not replace these `time::now()` calls.
 pub const COMMIT_EXECUTION: &str = r#"
 BEGIN TRANSACTION;
 LET $job = SELECT * FROM ONLY type::record($table, $job_id);

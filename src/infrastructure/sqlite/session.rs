@@ -1,9 +1,9 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use crate::infrastructure::runtime::instance_seq::InstanceSeq;
+use crate::infrastructure::runtime::system_clock::SystemClock;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 
 use crate::domain::errors::Result;
@@ -30,12 +30,23 @@ pub struct SqliteSession {
     path: String,
 }
 
-static MEMORY_NAMES: AtomicU64 = AtomicU64::new(1);
+fn process_memory_names() -> &'static InstanceSeq {
+    // Shared-cache URIs must stay unique in the process. A second `:memory:`
+    // open that reused id 1 would alias the first database. Inject a private
+    // [`InstanceSeq`] through [`SqliteSession::open_with_names`] when a run
+    // must not observe another run's counter.
+    static NAMES: InstanceSeq = InstanceSeq::new(1);
+    &NAMES
+}
 
-fn open_path(requested: &str) -> String {
+fn memory_uri(names: &InstanceSeq) -> String {
+    let id = names.next();
+    format!("file:stasis-mem-{id}?mode=memory&cache=shared")
+}
+
+fn open_path(requested: &str, names: &InstanceSeq) -> String {
     if requested == ":memory:" {
-        let id = MEMORY_NAMES.fetch_add(1, Ordering::Relaxed);
-        format!("file:stasis-mem-{id}?mode=memory&cache=shared")
+        memory_uri(names)
     } else {
         requested.to_string()
     }
@@ -47,7 +58,12 @@ fn is_memory_path(path: &str) -> bool {
 
 impl SqliteSession {
     pub fn open(path: &str) -> Result<Self> {
-        let path = open_path(path);
+        Self::open_with_names(path, process_memory_names())
+    }
+
+    /// `names` allocates the shared-cache URI when `path` is `:memory:`.
+    pub fn open_with_names(path: &str, names: &InstanceSeq) -> Result<Self> {
+        let path = open_path(path, names);
         let memory = is_memory_path(&path);
         if !memory
             && let Some(parent) = Path::new(&path).parent()
@@ -107,7 +123,7 @@ impl SqliteSession {
                 }
                 tx.execute(
                     "INSERT INTO stasis_schema_migration (version, applied_at) VALUES (?1, ?2)",
-                    rusqlite::params![version, encode_time(Utc::now())],
+                    rusqlite::params![version, encode_time(SystemClock.now())],
                 )
                 .map_err(|err| sql_err("record schema migration", err))?;
             }

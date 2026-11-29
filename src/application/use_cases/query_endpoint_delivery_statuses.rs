@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Duration;
+
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::application::dto::{
     EndpointDiagnosticsReadModelRow, EndpointFailureRateTrendRow, EndpointFailureTrendDirection,
@@ -83,6 +86,7 @@ where
 {
     endpoint_store: E,
     status_store: S,
+    clock: Arc<dyn Clock>,
 }
 
 impl<E, S> ListEndpointDiagnosticsReadModel<E, S>
@@ -94,7 +98,13 @@ where
         Self {
             endpoint_store,
             status_store,
+            clock: crate::application::runtime::runtime_factory::RuntimeFactory::default_clock(),
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub async fn execute(
@@ -116,7 +126,7 @@ where
         &self,
         request: &ListEndpointDiagnosticsReadModelRequest,
     ) -> Result<Vec<EndpointDiagnosticsReadModelRow>> {
-        let now = Utc::now();
+        let now = self.clock.now();
         let endpoints = self.endpoint_store.list().await?;
         let statuses = self.status_store.list().await?;
 

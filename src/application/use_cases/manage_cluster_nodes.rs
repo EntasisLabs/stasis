@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::application::dto::{
     ClusterForwardOutcomeRow, ClusterNodeHealthRow, ForwardClusterCommandRequest,
@@ -464,6 +467,7 @@ where
     S: ClusterNodeStore,
 {
     store: S,
+    clock: Arc<dyn Clock>,
 }
 
 impl<S> ListClusterNodeHealth<S>
@@ -471,14 +475,22 @@ where
     S: ClusterNodeStore,
 {
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            clock: crate::application::runtime::runtime_factory::RuntimeFactory::default_clock(),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub async fn execute(
         &self,
         request: &ListClusterNodeHealthRequest,
     ) -> Result<Vec<ClusterNodeHealthRow>> {
-        let now = Utc::now();
+        let now = self.clock.now();
         let mut rows = self
             .store
             .list()
@@ -552,6 +564,7 @@ where
     S: ClusterNodeStore,
 {
     store: S,
+    clock: Arc<dyn Clock>,
 }
 
 impl<S> ListQueueOwnershipHealth<S>
@@ -559,14 +572,22 @@ where
     S: ClusterNodeStore,
 {
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            clock: crate::application::runtime::runtime_factory::RuntimeFactory::default_clock(),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub async fn execute(
         &self,
         request: &ListQueueOwnershipHealthRequest,
     ) -> Result<Vec<QueueOwnershipHealthRow>> {
-        let now = Utc::now();
+        let now = self.clock.now();
         let nodes = self.store.list().await?;
 
         let mut by_queue: BTreeMap<String, QueueOwnershipHealthRow> = BTreeMap::new();

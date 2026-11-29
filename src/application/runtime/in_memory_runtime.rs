@@ -1047,11 +1047,13 @@ impl JobStore for InMemoryJobStore {
             .map_err(|_| StasisError::PortFailure("job store lock poisoned".to_string()))?;
         let state = &state.jobs;
 
-        Ok(state
+        let mut jobs: Vec<Job> = state
             .values()
             .filter(|job| job.state == state_filter)
             .cloned()
-            .collect())
+            .collect();
+        jobs.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(jobs)
     }
 
     async fn list_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Job>> {
@@ -1060,7 +1062,7 @@ impl JobStore for InMemoryJobStore {
             .read()
             .map_err(|_| StasisError::PortFailure("job store lock poisoned".to_string()))?;
         let state = &state.jobs;
-        Ok(state
+        let mut jobs: Vec<Job> = state
             .values()
             .filter(|job| {
                 matches!(job.state, JobState::Leased | JobState::Running)
@@ -1070,7 +1072,9 @@ impl JobStore for InMemoryJobStore {
                         .unwrap_or(false)
             })
             .cloned()
-            .collect())
+            .collect();
+        jobs.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(jobs)
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {
@@ -1443,6 +1447,7 @@ impl RecurringStore for InMemoryRecurringStore {
             }
         }
 
+        leased.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(leased)
     }
 
@@ -1452,7 +1457,9 @@ impl RecurringStore for InMemoryRecurringStore {
             .read()
             .map_err(|_| StasisError::PortFailure("recurring store lock poisoned".to_string()))?;
 
-        Ok(state.values().cloned().collect())
+        let mut definitions: Vec<RecurringDefinition> = state.values().cloned().collect();
+        definitions.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(definitions)
     }
 }
 

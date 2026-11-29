@@ -16,6 +16,9 @@ categories = ["development-tools::procedural-macro-helpers"]
 name = "stasis_macros"
 proc-macro = true
 
+[lints]
+workspace = true
+
 [dependencies]
 proc-macro2 = "1"
 quote = "1"

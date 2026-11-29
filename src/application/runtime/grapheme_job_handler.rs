@@ -161,6 +161,7 @@ impl JobHandler for GraphemeJobHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let started = Instant::now();
         let _grapheme_span = self
             .telemetry

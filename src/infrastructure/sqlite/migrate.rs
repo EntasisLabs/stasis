@@ -5,7 +5,7 @@
 //! schema because a Durable Object isolate loses process-local counters when it
 //! is evicted.
 
-use chrono::Utc;
+use crate::infrastructure::runtime::system_clock::SystemClock;
 
 use crate::domain::errors::Result;
 
@@ -49,7 +49,7 @@ pub fn apply_schema(executor: &dyn SqlExecutor) -> Result<()> {
                 "INSERT INTO stasis_schema_migration (version, applied_at) VALUES (?1, ?2)",
                 &[
                     SqlValue::from(*version),
-                    SqlValue::from(encode_time(Utc::now())),
+                    SqlValue::from(encode_time(SystemClock.now())),
                 ],
             )?;
         }

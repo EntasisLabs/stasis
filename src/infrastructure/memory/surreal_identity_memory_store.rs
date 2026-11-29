@@ -1,11 +1,15 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use surrealdb::{engine::any::Any, Surreal};
+use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
 
 use crate::domain::errors::{Result, StasisError};
@@ -18,10 +22,10 @@ use crate::infrastructure::memory::identity_memory_store_shared::{
 use crate::ports::outbound::memory::identity_memory_models::{
     AutonomyScope, ChannelProfileEntity, CommitEntityUpdateRequest, CommitEntityUpdateResponse,
     CommitOutcomeCode, ContactEntity, EntityRef, EntityUpdateProposalRecord, EscalationPolicy,
-    GetIdentityContextRequest, GetIdentityContextResponse, IdentityEntityType,
-    InterruptionPolicy, ListEntityHistoryRequest, ListEntityHistoryResponse, PersonaEntity,
-    PolicyProfileEntity, ProposalState, ProposeEntityUpdateRequest, ProposeEntityUpdateResponse,
-    RelationshipEntity, RelationshipKind, RelationshipStatus, RelationshipTransitionEvent,
+    GetIdentityContextRequest, GetIdentityContextResponse, IdentityEntityType, InterruptionPolicy,
+    ListEntityHistoryRequest, ListEntityHistoryResponse, PersonaEntity, PolicyProfileEntity,
+    ProposalState, ProposeEntityUpdateRequest, ProposeEntityUpdateResponse, RelationshipEntity,
+    RelationshipKind, RelationshipStatus, RelationshipTransitionEvent,
     RollbackEntityVersionRequest, RollbackEntityVersionResponse, UpdateSource, UpdateTier,
     UserEntity,
 };
@@ -147,6 +151,7 @@ pub struct SurrealIdentityMemoryStore {
     relationship_version_table: String,
     proposal_table: String,
     transition_table: String,
+    clock: Arc<dyn Clock>,
 }
 
 impl SurrealIdentityMemoryStore {
@@ -162,7 +167,13 @@ impl SurrealIdentityMemoryStore {
             relationship_version_table: "identity_relationship_version".to_string(),
             proposal_table: "identity_entity_update_proposal".to_string(),
             transition_table: "identity_relationship_transition".to_string(),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub async fn ensure_schema(&self) -> Result<()> {
@@ -193,22 +204,30 @@ impl SurrealIdentityMemoryStore {
         err.contains("does not exist") && err.contains(table)
     }
 
-    fn now_id(prefix: &str) -> String {
-        format!("{prefix}_{}", Utc::now().timestamp_micros())
+    fn now_id(&self, prefix: &str) -> String {
+        format!("{prefix}_{}", self.clock.now().timestamp_micros())
     }
 
     fn classify_field_path(path: &str) -> UpdateTier {
         match path {
-            "status" | "trust_level" | "autonomy_scope.allow" | "autonomy_scope.deny"
-            | "autonomy_scope.approval_required" | "approval_profile_id"
-            | "escalation_policy.mode" | "parent_relationship_id"
-            | "governing_relationship_ids" | "source_entity_ref.entity_type"
-            | "source_entity_ref.entity_id" | "target_entity_ref.entity_type"
+            "status"
+            | "trust_level"
+            | "autonomy_scope.allow"
+            | "autonomy_scope.deny"
+            | "autonomy_scope.approval_required"
+            | "approval_profile_id"
+            | "escalation_policy.mode"
+            | "parent_relationship_id"
+            | "governing_relationship_ids"
+            | "source_entity_ref.entity_type"
+            | "source_entity_ref.entity_id"
+            | "target_entity_ref.entity_type"
             | "target_entity_ref.entity_id" => UpdateTier::ApprovalRequired,
-            "interruption_policy.quiet_hours" | "interruption_policy.allow_urgent_only"
-            | "escalation_policy.fallback" | "policy_tags" | "relationship_kind" => {
-                UpdateTier::ConfirmRequired
-            }
+            "interruption_policy.quiet_hours"
+            | "interruption_policy.allow_urgent_only"
+            | "escalation_policy.fallback"
+            | "policy_tags"
+            | "relationship_kind" => UpdateTier::ConfirmRequired,
             _ => UpdateTier::AutoCommit,
         }
     }
@@ -299,7 +318,10 @@ impl SurrealIdentityMemoryStore {
         }
     }
 
-    async fn load_policy_profile(&self, policy_profile_id: &str) -> Result<Option<PolicyProfileEntity>> {
+    async fn load_policy_profile(
+        &self,
+        policy_profile_id: &str,
+    ) -> Result<Option<PolicyProfileEntity>> {
         let mut response = match self
             .db
             .query("SELECT * FROM type::record($table, $id)")
@@ -450,8 +472,7 @@ impl SurrealIdentityMemoryStore {
                     relationship.escalation_policy.mode = value.as_str().map(|v| v.to_string());
                 }
                 "escalation_policy.fallback" => {
-                    relationship.escalation_policy.fallback =
-                        value.as_str().map(|v| v.to_string());
+                    relationship.escalation_policy.fallback = value.as_str().map(|v| v.to_string());
                 }
                 "autonomy_scope.allow" => {
                     relationship.autonomy_scope.allow =
@@ -477,13 +498,12 @@ impl SurrealIdentityMemoryStore {
                         value.as_str().map(|v| v.to_string());
                 }
                 "relationship_kind" => {
-                    relationship.relationship_kind = RelationshipKind::parse(
-                        value.as_str().ok_or_else(|| {
+                    relationship.relationship_kind =
+                        RelationshipKind::parse(value.as_str().ok_or_else(|| {
                             StasisError::PortFailure(
                                 "relationship_kind must be a string".to_string(),
                             )
-                        })?,
-                    );
+                        })?);
                 }
                 "policy_tags" => {
                     relationship.policy_tags = parse_string_array(value, "policy_tags")?;
@@ -536,10 +556,10 @@ impl SurrealIdentityMemoryStore {
             }
         }
 
-        relationship.updated_at = Utc::now();
+        relationship.updated_at = self.clock.now();
         relationship.version += 1;
         relationship.last_transition_reason = Some("patch_applied".to_string());
-        relationship.transition_receipt_id = Some(Self::now_id("rcpt"));
+        relationship.transition_receipt_id = Some(self.now_id("rcpt"));
 
         if previous_status != next_status {
             relationship.last_transition_reason = Some("status_transition".to_string());
@@ -555,7 +575,7 @@ impl SurrealIdentityMemoryStore {
             relationship_id: relationship.relationship_id.clone(),
             version: relationship.version,
             snapshot: RelationshipRow::from(relationship.clone()),
-            created_at: Utc::now(),
+            created_at: self.clock.now(),
         };
 
         self.db
@@ -569,7 +589,10 @@ impl SurrealIdentityMemoryStore {
         Ok(())
     }
 
-    async fn validate_replacement_continuity(&self, relationship: &RelationshipEntity) -> Result<()> {
+    async fn validate_replacement_continuity(
+        &self,
+        relationship: &RelationshipEntity,
+    ) -> Result<()> {
         let mut existing_resp = self
             .db
             .query("SELECT relationship_id FROM type::record($table, $id)")
@@ -622,7 +645,10 @@ impl SurrealIdentityMemoryStore {
                 "target_entity_id",
                 relationship.target_entity_ref.entity_id.clone(),
             ))
-            .bind(("relationship_kind", relationship.relationship_kind.as_str().to_string()))
+            .bind((
+                "relationship_kind",
+                relationship.relationship_kind.as_str().to_string(),
+            ))
             .await
         {
             Ok(response) => response,
@@ -657,7 +683,10 @@ impl SurrealIdentityMemoryStore {
             ));
         };
 
-        if !predecessor_rows.iter().any(|row| &row.relationship_id == derived_from) {
+        if !predecessor_rows
+            .iter()
+            .any(|row| &row.relationship_id == derived_from)
+        {
             return Err(StasisError::PortFailure(
                 "policy denied: derived_from_relationship_id must reference a revoked predecessor with matching endpoints and kind".to_string(),
             ));
@@ -744,9 +773,9 @@ impl SurrealIdentityMemoryStore {
 }
 
 fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>> {
-    let items = value.as_array().ok_or_else(|| {
-        StasisError::PortFailure(format!("{field} must be an array of strings"))
-    })?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| StasisError::PortFailure(format!("{field} must be an array of strings")))?;
 
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -1192,9 +1221,8 @@ impl TryFrom<ProposalRow> for EntityUpdateProposalRecord {
     type Error = StasisError;
 
     fn try_from(value: ProposalRow) -> std::result::Result<Self, Self::Error> {
-        let patch: Value = serde_json::from_str(&value.patch_json).map_err(|e| {
-            StasisError::PortFailure(format!("decode proposal patch json: {e}"))
-        })?;
+        let patch: Value = serde_json::from_str(&value.patch_json)
+            .map_err(|e| StasisError::PortFailure(format!("decode proposal patch json: {e}")))?;
 
         Ok(Self {
             proposal_id: value.proposal_id,
@@ -1285,7 +1313,9 @@ impl From<RelationshipTransitionEvent> for TransitionRow {
         Self {
             event_id: value.event_id,
             relationship_id: value.relationship_id,
-            from_status: value.from_status.map(|v| relationship_status_str(v).to_string()),
+            from_status: value
+                .from_status
+                .map(|v| relationship_status_str(v).to_string()),
             to_status: relationship_status_str(value.to_status).to_string(),
             reason: value.reason,
             actor: value.actor,
@@ -1471,7 +1501,8 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
         let (graph_depth_used, flattened_claims) = compute_graph_depth_with_cap(
             &relationships,
             DEFAULT_GRAPH_MAX_DEPTH,
-            || Self::now_id("claim"),
+            self.clock.now(),
+            || self.now_id("claim"),
         );
 
         let contact_ids = collect_contact_ids(&relationships);
@@ -1505,13 +1536,13 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
         let split = Self::split_patch_by_tier(&request.patch)?;
         let split_patch = split.len() > 1;
 
-        let now = Utc::now();
+        let now = self.clock.now();
         let mut proposal_ids = Vec::with_capacity(split.len());
         let mut tiers = Vec::with_capacity(split.len());
         let mut requires_approval = false;
 
         for (tier, patch) in split {
-            let proposal_id = Self::now_id("prop");
+            let proposal_id = self.now_id("prop");
             let record = EntityUpdateProposalRecord {
                 proposal_id: proposal_id.clone(),
                 entity_type: request.entity_type.clone(),
@@ -1595,10 +1626,10 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
         }
 
         if let Some(expires_at) = proposal.expires_at
-            && Utc::now() > expires_at
+            && self.clock.now() > expires_at
         {
             proposal.state = ProposalState::Expired;
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = self.clock.now();
             self.db
                 .query("UPSERT type::record($table, $id) CONTENT $data")
                 .bind(("table", self.proposal_table.clone()))
@@ -1649,7 +1680,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                 let mut relationship = RelationshipEntity::try_from(rel_row)?;
                 if relationship.version != request.expected_version {
                     proposal.state = ProposalState::Rejected;
-                    proposal.updated_at = Utc::now();
+                    proposal.updated_at = self.clock.now();
                     self.db
                         .query("UPSERT type::record($table, $id) CONTENT $data")
                         .bind(("table", self.proposal_table.clone()))
@@ -1671,30 +1702,32 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                     });
                 }
 
-                let (from_status, to_status) =
-                    match self.apply_relationship_patch(&mut relationship, &proposal.patch).await {
-                        Ok(value) => value,
-                        Err(err) => {
-                            proposal.state = ProposalState::Rejected;
-                            proposal.updated_at = Utc::now();
-                            self.db
-                                .query("UPSERT type::record($table, $id) CONTENT $data")
-                                .bind(("table", self.proposal_table.clone()))
-                                .bind(("id", proposal.proposal_id.clone()))
-                                .bind(("data", ProposalRow::from(proposal)))
-                                .await
-                                .map_err(|e| Self::port_err("reject invalid proposal", e))?;
+                let (from_status, to_status) = match self
+                    .apply_relationship_patch(&mut relationship, &proposal.patch)
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(err) => {
+                        proposal.state = ProposalState::Rejected;
+                        proposal.updated_at = self.clock.now();
+                        self.db
+                            .query("UPSERT type::record($table, $id) CONTENT $data")
+                            .bind(("table", self.proposal_table.clone()))
+                            .bind(("id", proposal.proposal_id.clone()))
+                            .bind(("data", ProposalRow::from(proposal)))
+                            .await
+                            .map_err(|e| Self::port_err("reject invalid proposal", e))?;
 
-                            return Ok(CommitEntityUpdateResponse {
-                                committed: false,
-                                code: Some(CommitOutcomeCode::PolicyDenied),
-                                entity_type: Some(IdentityEntityType::RelationshipEntity),
-                                entity_id: Some(relationship.relationship_id),
-                                rationale: Some(err.to_string()),
-                                ..Default::default()
-                            });
-                        }
-                    };
+                        return Ok(CommitEntityUpdateResponse {
+                            committed: false,
+                            code: Some(CommitOutcomeCode::PolicyDenied),
+                            entity_type: Some(IdentityEntityType::RelationshipEntity),
+                            entity_id: Some(relationship.relationship_id),
+                            rationale: Some(err.to_string()),
+                            ..Default::default()
+                        });
+                    }
+                };
 
                 let relationship_id = relationship.relationship_id.clone();
                 let new_version = relationship.version;
@@ -1712,7 +1745,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
 
                 let mut transition_event_id = None;
                 if from_status != to_status {
-                    let event_id = Self::now_id("rel_evt");
+                    let event_id = self.now_id("rel_evt");
                     let event = RelationshipTransitionEvent {
                         event_id: event_id.clone(),
                         relationship_id: relationship_id.clone(),
@@ -1721,7 +1754,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                         reason: proposal.reason.clone(),
                         actor: proposal.actor.clone(),
                         receipt_id: receipt_id.clone(),
-                        occurred_at: Utc::now(),
+                        occurred_at: self.clock.now(),
                         metadata: None,
                     };
                     self.db
@@ -1736,7 +1769,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
 
                 proposal.state = ProposalState::Committed;
                 proposal.approver = request.approver.clone();
-                proposal.updated_at = Utc::now();
+                proposal.updated_at = self.clock.now();
 
                 let bridge_reason =
                     Self::material_bridge_reason(&proposal.patch, from_status, to_status);
@@ -1748,6 +1781,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                         reason,
                         from_status,
                         to_status,
+                        self.clock.now(),
                     )
                 });
                 self.db
@@ -1776,7 +1810,9 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                 code: Some(CommitOutcomeCode::InvalidPatch),
                 entity_type: Some(proposal.entity_type),
                 entity_id: Some(proposal.entity_id),
-                rationale: Some("commit path for this entity type is not implemented yet".to_string()),
+                rationale: Some(
+                    "commit path for this entity type is not implemented yet".to_string(),
+                ),
                 ..Default::default()
             }),
         }
@@ -1868,9 +1904,9 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
 
                 let mut restored = RelationshipEntity::try_from(version_row.snapshot)?;
                 restored.version += 1;
-                restored.updated_at = Utc::now();
+                restored.updated_at = self.clock.now();
                 restored.last_transition_reason = Some(format!("rollback: {}", request.reason));
-                restored.transition_receipt_id = Some(Self::now_id("rcpt_rollback"));
+                restored.transition_receipt_id = Some(self.now_id("rcpt_rollback"));
 
                 self.db
                     .query("UPSERT type::record($table, $id) CONTENT $data")
@@ -1902,15 +1938,15 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
 mod tests {
     use chrono::{Duration, Utc};
     use serde_json::json;
-    use surrealdb::engine::any::Any;
     use surrealdb::Surreal;
+    use surrealdb::engine::any::Any;
 
     use super::SurrealIdentityMemoryStore;
     use crate::ports::outbound::memory::identity_memory_models::{
         CommitEntityUpdateRequest, CommitOutcomeCode, EntityRef, GetIdentityContextRequest,
-        IdentityEntityType, ListEntityHistoryRequest, PersonaEntity, ProposeEntityUpdateRequest,
-        ProposalState, RelationshipEntity, RelationshipKind, RelationshipStatus, UpdateSource,
-        UserEntity,
+        IdentityEntityType, ListEntityHistoryRequest, PersonaEntity, ProposalState,
+        ProposeEntityUpdateRequest, RelationshipEntity, RelationshipKind, RelationshipStatus,
+        UpdateSource, UserEntity,
     };
     use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 

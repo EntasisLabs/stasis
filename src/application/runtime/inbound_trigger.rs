@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::application::runtime::typed_job::encode_typed_payload;
-use crate::application::telemetry::propagation::generate_w3c_trace_id;
+use crate::application::telemetry::propagation::W3cTraceIds;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::inbound_trigger::{
     INBOUND_TRIGGER_SCHEMA_VERSION_V1, InboundAccept, InboundDisposition, InboundJobTrigger,
@@ -135,6 +135,7 @@ pub async fn accept_inbound_trigger(
     receipts: &dyn InboundTriggerStore,
     clock: &dyn Clock,
     ids: &dyn IdGenerator,
+    trace_ids: &W3cTraceIds,
     trigger: InboundJobTrigger,
 ) -> Result<InboundAccept> {
     let job_id = ids.try_next_id("job")?;
@@ -170,7 +171,7 @@ pub async fn accept_inbound_trigger(
         idempotency_key: trigger.idempotency_key.clone(),
         correlation_id,
         causation_id: format!("inbound:{}", trigger.protocol.as_str()),
-        trace_id: generate_w3c_trace_id(),
+        trace_id: trace_ids.next(now),
         input_provenance: None,
         placement: trigger.placement,
         scheduled_at: now,

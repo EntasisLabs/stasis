@@ -9,8 +9,8 @@ use crate::application::dto::{
     ListClusterNodeHealthRequest, ListEndpointDiagnosticsReadModelRequest,
     ListEndpointFailureRateTrendsRequest,
 };
-use crate::application::runtime::runtime_factory::{RuntimeComposition, RuntimeFactory};
 use crate::application::runtime::in_memory_runtime::InMemoryRuntime;
+use crate::application::runtime::runtime_factory::{RuntimeComposition, RuntimeFactory};
 use crate::application::telemetry::request_context::trace_id_for_enqueue;
 use crate::dashboard::dto::{
     AttemptInspectorDto, ClusterMapDto, DashboardDto, EndpointRowDto, EventInspectorDto,
@@ -25,8 +25,8 @@ use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{BackoffPolicy, JobState, NewJob};
 use crate::domain::runtime::outbox::OutboxEvent;
 use crate::domain::runtime::workflow_definition::{WorkflowDefinition, WorkflowRevision};
-use crate::infrastructure::runtime::grapheme_sdk_workflow_reflection::GraphemeSdkWorkflowReflection;
 use crate::infrastructure::runtime::composite_control_plane_store::CompositeControlPlaneStore;
+use crate::infrastructure::runtime::grapheme_sdk_workflow_reflection::GraphemeSdkWorkflowReflection;
 use crate::infrastructure::runtime::in_memory_cluster_node_store::InMemoryClusterNodeStore;
 use crate::infrastructure::runtime::in_memory_delivery_endpoint_store::InMemoryDeliveryEndpointStore;
 use crate::infrastructure::runtime::in_memory_endpoint_delivery_status_store::InMemoryEndpointDeliveryStatusStore;
@@ -44,8 +44,8 @@ use crate::ports::outbound::runtime::recurring_store::RecurringStore;
 use crate::ports::outbound::runtime::workflow_definition_store::WorkflowDefinitionStore;
 use crate::ports::outbound::runtime::workflow_engine::WorkflowEngine;
 use crate::ports::outbound::runtime::workflow_reflection::{
-    WorkflowModuleInfoReflection, WorkflowModuleSearchReflection,
-    WorkflowModuleTypesReflection, WorkflowReflectionPort, WorkflowSourceReflection,
+    WorkflowModuleInfoReflection, WorkflowModuleSearchReflection, WorkflowModuleTypesReflection,
+    WorkflowReflectionPort, WorkflowSourceReflection,
 };
 use crate::sdk::control_plane_sdk::ControlPlaneSdk;
 
@@ -396,8 +396,7 @@ fn validate_compile_graph_state_contract(
     if let Some(iterators) = graph.get("iterators") {
         let iterators = iterators.as_array().ok_or_else(|| {
             StasisError::PortFailure(
-                "graph_state compile contract requires iterators to be an array"
-                    .to_string(),
+                "graph_state compile contract requires iterators to be an array".to_string(),
             )
         })?;
 
@@ -490,13 +489,11 @@ fn validate_and_normalize_graph_state_json(raw: Option<&str>) -> Result<String> 
     }
 
     let value = serde_json::from_str::<serde_json::Value>(&normalized).map_err(|err| {
-        StasisError::PortFailure(format!(
-            "graph_state must be valid JSON object: {err}"
-        ))
+        StasisError::PortFailure(format!("graph_state must be valid JSON object: {err}"))
     })?;
-    let graph = value.as_object().ok_or_else(|| {
-        StasisError::PortFailure("graph_state must be a JSON object".to_string())
-    })?;
+    let graph = value
+        .as_object()
+        .ok_or_else(|| StasisError::PortFailure("graph_state must be a JSON object".to_string()))?;
 
     let has_compile_shape = graph.contains_key("query") || graph.contains_key("iterators");
     let has_topology_shape =
@@ -560,7 +557,9 @@ fn build_workflow_execution_job(
         correlation_id: workflow_id.to_string(),
         causation_id: revision.revision_id.clone(),
         trace_id: trace_id_for_enqueue(|| format!("trace-wf-{}", workflow_id)),
-        input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(format!("sttp:in:workflow:{workflow_id}"))),
+        input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(
+            format!("sttp:in:workflow:{workflow_id}"),
+        )),
         placement: crate::domain::runtime::placement::PlacementConstraints::default(),
         scheduled_at,
         backoff_policy: BackoffPolicy::default(),
@@ -597,8 +596,14 @@ pub trait DashboardQueryService: Send + Sync {
     ) -> Result<WorkflowRunDraftResult>;
     async fn workflow_reflect_source(&self, source: &str) -> Result<WorkflowSourceReflection>;
     async fn workflow_modules_search(&self, query: &str) -> Result<WorkflowModuleSearchReflection>;
-    async fn workflow_module_info(&self, module_id: &str) -> Result<Option<WorkflowModuleInfoReflection>>;
-    async fn workflow_module_types(&self, module_id: &str) -> Result<Option<WorkflowModuleTypesReflection>>;
+    async fn workflow_module_info(
+        &self,
+        module_id: &str,
+    ) -> Result<Option<WorkflowModuleInfoReflection>>;
+    async fn workflow_module_types(
+        &self,
+        module_id: &str,
+    ) -> Result<Option<WorkflowModuleTypesReflection>>;
     async fn workflow_saved_revision_summary(
         &self,
         workflow_id: &str,
@@ -676,7 +681,8 @@ impl RuntimeDashboardQueryService {
                 let session = rt.job_store.session();
                 let endpoint_store = SqliteDeliveryEndpointStore::new(session.clone());
                 let cluster_store = SqliteClusterNodeStore::new(session.clone());
-                let status_store = Arc::new(SqliteEndpointDeliveryStatusStore::new(session.clone()));
+                let status_store =
+                    Arc::new(SqliteEndpointDeliveryStatusStore::new(session.clone()));
                 let control_store = CompositeControlPlaneStore::new(endpoint_store, cluster_store);
                 let control_plane =
                     ControlPlaneSdk::new_with_status_store(control_store, status_store);
@@ -695,7 +701,8 @@ impl RuntimeDashboardQueryService {
             RuntimeComposition::Surreal(rt) => {
                 let endpoint_store = SurrealDeliveryEndpointStore::new(rt.job_store.db());
                 let cluster_store = SurrealClusterNodeStore::new(rt.job_store.db());
-                let status_store = Arc::new(SurrealEndpointDeliveryStatusStore::new(rt.job_store.db()));
+                let status_store =
+                    Arc::new(SurrealEndpointDeliveryStatusStore::new(rt.job_store.db()));
                 let control_store = CompositeControlPlaneStore::new(endpoint_store, cluster_store);
                 let control_plane =
                     ControlPlaneSdk::new_with_status_store(control_store, status_store);
@@ -727,11 +734,7 @@ impl RuntimeDashboardQueryService {
         with_runtime!(self, |rt| rt.enqueue(job).await)
     }
 
-    async fn runtime_process_once(
-        &self,
-        queue: &str,
-        worker_id: &str,
-    ) -> Result<Option<String>> {
+    async fn runtime_process_once(&self, queue: &str, worker_id: &str) -> Result<Option<String>> {
         with_runtime!(self, |rt| rt.process_once_now(queue, worker_id).await)
     }
 
@@ -758,7 +761,9 @@ impl RuntimeDashboardQueryService {
             limit: Some(200),
         };
 
-        with_control_plane!(self, |control_plane| control_plane.list_cluster_node_health(request).await)
+        with_control_plane!(self, |control_plane| control_plane
+            .list_cluster_node_health(request)
+            .await)
     }
 
     async fn list_endpoint_diagnostics_rows(
@@ -777,10 +782,9 @@ impl RuntimeDashboardQueryService {
             limit,
         };
 
-        with_control_plane!(
-            self,
-            |control_plane| control_plane.list_endpoint_diagnostics_read_model(request).await
-        )
+        with_control_plane!(self, |control_plane| control_plane
+            .list_endpoint_diagnostics_read_model(request)
+            .await)
     }
 
     async fn list_endpoint_failure_rate_trends(&self) -> Vec<EndpointFailureRateTrendRow> {
@@ -797,14 +801,14 @@ impl RuntimeDashboardQueryService {
             .unwrap_or_default())
     }
 
-    async fn list_job_attempts(&self, job_id: &str) -> Result<Vec<crate::domain::runtime::job_attempt::JobAttempt>> {
+    async fn list_job_attempts(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<crate::domain::runtime::job_attempt::JobAttempt>> {
         with_runtime!(self, |rt| rt.list_job_attempts(job_id).await)
     }
 
-    async fn list_lineage_events_by_job(
-        &self,
-        job_id: &str,
-    ) -> Result<Vec<OutboxEvent>> {
+    async fn list_lineage_events_by_job(&self, job_id: &str) -> Result<Vec<OutboxEvent>> {
         with_runtime!(self, |rt| rt.list_lineage_events(job_id).await)
     }
 
@@ -1058,7 +1062,9 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
             });
 
         if workflow_id.is_empty() {
-            return Err(StasisError::PortFailure("workflow_id is required".to_string()));
+            return Err(StasisError::PortFailure(
+                "workflow_id is required".to_string(),
+            ));
         }
         if queue.is_empty() {
             return Err(StasisError::PortFailure("queue is required".to_string()));
@@ -1073,12 +1079,8 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
         let reflection_receipt_json = serde_json::to_string(&reflection).map_err(|err| {
             StasisError::PortFailure(format!("encode workflow reflection receipt: {err}"))
         })?;
-        let now = Utc::now();
-        let revision_id = format!(
-            "rev-{}-{}",
-            now.timestamp_millis(),
-            reflection.count.max(1)
-        );
+        let now = self.runtime.clock().now();
+        let revision_id = format!("rev-{}-{}", now.timestamp_millis(), reflection.count.max(1));
 
         let created_at = self
             .workflow_store
@@ -1151,7 +1153,7 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
             queue.trim().to_string()
         };
 
-        let now = Utc::now();
+        let now = self.runtime.clock().now();
         let execution_job =
             build_workflow_execution_job(workflow_id.trim(), latest, resolved_queue.as_str(), now);
         let enqueued_job_id = execution_job.id.clone();
@@ -1194,7 +1196,9 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
             validate_and_normalize_graph_state_json(request.graph_state_json.as_deref())?;
 
         if workflow_id.is_empty() {
-            return Err(StasisError::PortFailure("workflow_id is required".to_string()));
+            return Err(StasisError::PortFailure(
+                "workflow_id is required".to_string(),
+            ));
         }
         if queue.is_empty() {
             return Err(StasisError::PortFailure("queue is required".to_string()));
@@ -1234,11 +1238,17 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
         self.workflow_reflection.modules_search(query)
     }
 
-    async fn workflow_module_info(&self, module_id: &str) -> Result<Option<WorkflowModuleInfoReflection>> {
+    async fn workflow_module_info(
+        &self,
+        module_id: &str,
+    ) -> Result<Option<WorkflowModuleInfoReflection>> {
         self.workflow_reflection.module_info(module_id)
     }
 
-    async fn workflow_module_types(&self, module_id: &str) -> Result<Option<WorkflowModuleTypesReflection>> {
+    async fn workflow_module_types(
+        &self,
+        module_id: &str,
+    ) -> Result<Option<WorkflowModuleTypesReflection>> {
         self.workflow_reflection.module_types(module_id)
     }
 
@@ -1261,17 +1271,16 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
         else {
             return Ok(None);
         };
-        let compile_mode = serde_json::from_str::<serde_json::Value>(
-            latest.compiler_metadata_json.as_str(),
-        )
-        .ok()
-        .and_then(|value| {
-            value
-                .get("compile_mode")
-                .and_then(serde_json::Value::as_str)
-                .map(|text| text.to_string())
-        })
-        .unwrap_or_else(|| "unknown".to_string());
+        let compile_mode =
+            serde_json::from_str::<serde_json::Value>(latest.compiler_metadata_json.as_str())
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("compile_mode")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|text| text.to_string())
+                })
+                .unwrap_or_else(|| "unknown".to_string());
 
         Ok(Some(WorkflowSavedRevisionSummary {
             workflow_id: definition.workflow_id,
@@ -1335,9 +1344,7 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
             "grapheme-compiler+reflection"
         };
         let summary = if diagnostics.is_empty() {
-            format!(
-                "No issues from {provider} for the current source snapshot."
-            )
+            format!("No issues from {provider} for the current source snapshot.")
         } else {
             format!(
                 "{provider} reported {} issue(s) in the current source snapshot.",
@@ -1542,7 +1549,10 @@ query Echo {
 
         let receipt: serde_json::Value = serde_json::from_str(&latest.reflection_receipt_json)
             .expect("reflection receipt should be valid json");
-        assert_eq!(receipt["count"].as_u64(), Some(saved.executable_count as u64));
+        assert_eq!(
+            receipt["count"].as_u64(),
+            Some(saved.executable_count as u64)
+        );
     }
 
     #[tokio::test]
@@ -1557,9 +1567,7 @@ query Echo {
                 queue: "queue.invalid.graph.contract".to_string(),
                 source: valid_workflow_source().to_string(),
                 compile_mode_hint: None,
-                graph_state_json: Some(
-                    r#"{"query":{"name":"Q","steps":[]}}"#.to_string(),
-                ),
+                graph_state_json: Some(r#"{"query":{"name":"Q","steps":[]}}"#.to_string()),
                 graph_modules_csv: None,
                 graph_function_steps_csv: Some("core.echo".to_string()),
                 graph_function_inputs_json: None,
@@ -1626,9 +1634,11 @@ query Echo {
     async fn workflow_execute_uses_latest_persisted_revision_metadata() {
         let runtime = InMemoryRuntime::new();
         runtime
-            .register_handler(crate::application::runtime::grapheme_job_handler::GraphemeJobHandler::new(
-                RuntimeFactory::default_workflow_engine(),
-            ))
+            .register_handler(
+                crate::application::runtime::grapheme_job_handler::GraphemeJobHandler::new(
+                    RuntimeFactory::default_workflow_engine(),
+                ),
+            )
             .expect("grapheme handler should register");
         let service = RuntimeDashboardQueryService::from_runtime_composition(
             RuntimeComposition::InMemory(runtime),
@@ -1660,7 +1670,10 @@ query Echo {
         assert_eq!(executed.queue, "queue.exec.meta");
         assert_eq!(executed.revision_id, saved.revision_id);
         assert_eq!(executed.executable_count, saved.executable_count);
-        assert_eq!(executed.graph_function_steps_csv, "core.echo,textops.to_markdown");
+        assert_eq!(
+            executed.graph_function_steps_csv,
+            "core.echo,textops.to_markdown"
+        );
         assert_eq!(
             executed.graph_function_inputs_json,
             r#"{"node-fn-core-echo-1":"{\"message\":\"ping\"}"}"#
@@ -1674,7 +1687,10 @@ query Echo {
             "reflected_at_utc should be RFC3339"
         );
 
-        let jobs = service.jobs_stream().await.expect("jobs stream should load");
+        let jobs = service
+            .jobs_stream()
+            .await
+            .expect("jobs stream should load");
         let job = jobs
             .items
             .iter()
@@ -1736,7 +1752,10 @@ query Echo {
             .get_definition("wf.draft.run")
             .await
             .expect("definition load should succeed");
-        assert!(definition.is_none(), "draft run should not persist definition");
+        assert!(
+            definition.is_none(),
+            "draft run should not persist definition"
+        );
     }
 
     #[tokio::test]
@@ -1843,7 +1862,10 @@ query Echo {
         assert_eq!(summary.compile_mode, "graph_compiled");
         assert_eq!(summary.source_bytes, source.trim().len());
         assert_eq!(summary.graph_modules_csv, "core,healthcheck");
-        assert_eq!(summary.graph_function_steps_csv, "core.echo,healthcheck.runtime_ready");
+        assert_eq!(
+            summary.graph_function_steps_csv,
+            "core.echo,healthcheck.runtime_ready"
+        );
         assert_eq!(
             summary.graph_function_inputs_json,
             r#"{"node-fn-core-echo-1":"{\"message\":\"summary\"}"}"#
@@ -1867,7 +1889,11 @@ query Echo {
             .expect("diagnostics call should succeed");
 
         assert!(diagnostics.enabled);
-        assert!(diagnostics.provider.contains("grapheme-compiler+reflection"));
+        assert!(
+            diagnostics
+                .provider
+                .contains("grapheme-compiler+reflection")
+        );
         assert!(diagnostics.diagnostics.is_empty());
     }
 
@@ -1883,7 +1909,10 @@ query Echo {
             .expect("diagnostics call should succeed");
 
         assert!(!diagnostics.diagnostics.is_empty());
-        assert_eq!(diagnostics.diagnostics[0].severity, WorkflowDiagnosticSeverity::Error);
+        assert_eq!(
+            diagnostics.diagnostics[0].severity,
+            WorkflowDiagnosticSeverity::Error
+        );
         assert_eq!(diagnostics.diagnostics[0].code.as_deref(), Some("PARSE"));
     }
 
@@ -1907,7 +1936,10 @@ query Broken {
             .expect("diagnostics call should succeed");
 
         assert!(!diagnostics.diagnostics.is_empty());
-        assert_eq!(diagnostics.diagnostics[0].severity, WorkflowDiagnosticSeverity::Error);
+        assert_eq!(
+            diagnostics.diagnostics[0].severity,
+            WorkflowDiagnosticSeverity::Error
+        );
         assert_ne!(diagnostics.diagnostics[0].code.as_deref(), Some("PARSE"));
     }
 }

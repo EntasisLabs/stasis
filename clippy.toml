@@ -1,0 +1,9 @@
+# Keep simulation clocks authoritative. The implementation of `SystemClock` and
+# metrics-only `Instant` samples are the explicit allows.
+disallowed-methods = [
+    { path = "chrono::offset::utc::Utc::now", reason = "use Clock::now so an injected clock stays authoritative", replacement = "clock.now()" },
+    { path = "std::time::SystemTime::now", reason = "use Clock::now", replacement = "clock.now()" },
+    { path = "std::time::Instant::now", reason = "behavioral delays use MonoTime; metrics durations may allow this lint" },
+    { path = "web_time::SystemTime::now", reason = "use Clock::now", replacement = "clock.now()" },
+    { path = "web_time::Instant::now", reason = "behavioral delays use MonoTime" },
+]

@@ -1,7 +1,9 @@
 //! One identity scenario run against every store implementation.
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
+use chrono::Duration;
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
 use serde_json::json;
 
 use crate::domain::errors::Result;
@@ -84,8 +86,8 @@ fn relationship(id: &str, status: RelationshipStatus) -> RelationshipEntity {
         strength_score: 0.8,
         recency_score: 0.8,
         version: 1,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: SystemClock.now(),
+        updated_at: SystemClock.now(),
         provenance: UpdateSource::UserDirect,
         ..Default::default()
     }
@@ -97,7 +99,7 @@ fn persona() -> PersonaEntity {
         display_name: "Medousa".to_string(),
         status: "active".to_string(),
         version: 1,
-        updated_at: Utc::now(),
+        updated_at: SystemClock.now(),
     }
 }
 
@@ -107,7 +109,7 @@ fn user() -> UserEntity {
         timezone: "UTC".to_string(),
         status: "active".to_string(),
         version: 1,
-        updated_at: Utc::now(),
+        updated_at: SystemClock.now(),
         ..Default::default()
     }
 }
@@ -244,7 +246,7 @@ pub(crate) async fn run_identity_contract(store: &impl IdentitySeed) {
             reason: "old".to_string(),
             actor: "model".to_string(),
             receipt_id: None,
-            expires_at: Some(Utc::now() - Duration::seconds(5)),
+            expires_at: Some(SystemClock.now() - Duration::seconds(5)),
         })
         .await
         .expect("expired proposal");

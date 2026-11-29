@@ -147,6 +147,10 @@ pub struct DurableSqliteKernel {
 }
 
 impl DurableSqliteKernel {
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
     pub fn open(executor: Arc<dyn SqlExecutor>) -> Result<Self> {
         apply_schema(executor.as_ref())?;
         ExecutorJobStore::new(executor.clone()).validate()?;
@@ -228,6 +232,7 @@ impl DurableSqliteKernel {
             &self.runtime.inbound_trigger_store,
             self.clock.as_ref(),
             self.ids.as_ref(),
+            self.runtime.trace_ids().as_ref(),
             trigger,
         ))
     }

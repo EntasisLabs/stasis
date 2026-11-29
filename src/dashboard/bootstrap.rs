@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Duration;
 
 use crate::application::composition::surreal_backend_config::{
     resolve_surreal_auth_from_env, resolve_surreal_database_from_env,
@@ -136,7 +136,9 @@ pub async fn build_dashboard_query_service(
         RuntimeBackend::InMemory => {
             build_in_memory_dashboard_query_service(options, RuntimeBackend::InMemory).await
         }
-        RuntimeBackend::Sqlite { .. } => build_sqlite_dashboard_query_service(options, backend).await,
+        RuntimeBackend::Sqlite { .. } => {
+            build_sqlite_dashboard_query_service(options, backend).await
+        }
         other => build_surreal_dashboard_query_service(options, other).await,
     }
 }
@@ -271,7 +273,7 @@ fn apply_surreal_auth(backend: RuntimeBackend) -> RuntimeBackend {
 }
 
 async fn seed_demo_jobs(runtime: &InMemoryRuntime) {
-    let now = Utc::now();
+    let now = runtime.clock().now();
     let backoff = BackoffPolicy {
         base_delay_seconds: 1,
         max_delay_seconds: 4,
@@ -357,7 +359,7 @@ async fn seed_control_plane_data(
     control_plane: &InMemoryControlPlane,
     endpoint_status_store: Arc<InMemoryEndpointDeliveryStatusStore>,
 ) {
-    let now = Utc::now();
+    let now = crate::infrastructure::runtime::system_clock::SystemClock.now();
 
     control_plane
         .register_delivery_endpoint(RegisterDeliveryEndpointRequest {

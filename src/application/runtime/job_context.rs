@@ -117,6 +117,14 @@ impl JobContext {
         }
     }
 
+    pub fn now(&self) -> DateTime<Utc> {
+        self.services.clock.now()
+    }
+
+    pub fn clock(&self) -> &dyn Clock {
+        self.services.clock.as_ref()
+    }
+
     pub async fn heartbeat(&self) -> Result<()> {
         let grant = self
             .execution_grant

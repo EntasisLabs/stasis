@@ -97,7 +97,7 @@ impl
         tracing: Arc<dyn RuntimeTracing>,
     ) -> Self {
         Self::from_stores(
-            SurrealJobStore::new(db.clone()),
+            SurrealJobStore::new(db.clone()).with_clock(clock.clone()),
             SurrealRecurringStore::new(db.clone()),
             SurrealOutboxStore::new(db.clone()),
             SurrealJobAttemptStore::new(db.clone()),

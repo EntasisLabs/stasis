@@ -3,7 +3,8 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use chrono::Utc;
+use crate::application::runtime::runtime_factory::RuntimeFactory;
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::application::orchestration::runtime_job_payloads::{
     MemoryPolicyPayload, MemoryStoreModePayload,
@@ -22,7 +23,10 @@ pub fn should_store(memory_policy: Option<&MemoryPolicyPayload>) -> bool {
     )
 }
 
-pub fn memory_scope_hash(correlation_id: &str, memory_policy: Option<&MemoryPolicyPayload>) -> String {
+pub fn memory_scope_hash(
+    correlation_id: &str,
+    memory_policy: Option<&MemoryPolicyPayload>,
+) -> String {
     let basis = format!(
         "corr={correlation_id}|sessions={:?}|tiers={:?}|from={:?}|to={:?}",
         memory_policy.and_then(|policy| policy.session_ids.clone()),
@@ -71,7 +75,10 @@ pub fn memory_query_fingerprint(request: &MemoryRecallRequest) -> String {
     )
 }
 
-pub fn resolve_sttp_output_node_id(memory_store: Option<&MemoryStoreResponse>, fallback: String) -> String {
+pub fn resolve_sttp_output_node_id(
+    memory_store: Option<&MemoryStoreResponse>,
+    fallback: String,
+) -> String {
     memory_store
         .map(|stored| stored.node_id.clone())
         .filter(|node_id| !node_id.trim().is_empty())
@@ -86,7 +93,7 @@ pub fn render_prompt_response_sttp_node(
 ) -> String {
     let escaped_summary = output_text.replace('"', "\\\"");
     let escaped_prompt = user_prompt.replace('"', "\\\"");
-    let timestamp = Utc::now().to_rfc3339();
+    let timestamp = RuntimeFactory::default_clock().now().to_rfc3339();
 
     match format {
         SttpPromptNodeFormat::TaggedSchema => format!(
@@ -106,7 +113,7 @@ pub fn render_prompt_response_sttp_node(
 
 pub fn render_session_summary_sttp_node(session_id: &str, summary_text: &str) -> String {
     let escaped_summary = summary_text.replace('"', "\\\"");
-    let timestamp = Utc::now().to_rfc3339();
+    let timestamp = RuntimeFactory::default_clock().now().to_rfc3339();
 
     format!(
         "⊕⟨ ⏣0{{ trigger: manual, response_format: temporal_node, origin_session: \"{session_id}\", compression_depth: 1, parent_node: null, prime: {{ attractor_config: {{ stability: 0.80, friction: 0.20, logic: 0.85, autonomy: 0.75 }}, context_summary: \"{escaped_summary}\", relevant_tier: raw, retrieval_budget: 10 }} }} ⟩\n\

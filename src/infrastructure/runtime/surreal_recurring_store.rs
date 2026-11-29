@@ -152,6 +152,7 @@ impl RecurringStore for SurrealRecurringStore {
             }
         }
 
+        leased.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(leased)
     }
 
@@ -167,7 +168,10 @@ impl RecurringStore for SurrealRecurringStore {
             .take(0)
             .map_err(|e| Self::port_err("decode recurring definitions", e))?;
 
-        Ok(rows.into_iter().map(RecurringDefinition::from).collect())
+        let mut definitions: Vec<RecurringDefinition> =
+            rows.into_iter().map(RecurringDefinition::from).collect();
+        definitions.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(definitions)
     }
 }
 }

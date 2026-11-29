@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::domain::agent::envelope::{AgentEnvelope, AgentEnvelopeKind};
 use crate::domain::agent::turn_wait::TurnWaitStatus;
@@ -15,11 +17,21 @@ use crate::ports::outbound::agent::turn_wait_store::TurnWaitStore;
 pub struct WaitCorrelatingAgentEventIngress {
     inner: Arc<dyn AgentEventIngress>,
     wait_store: Arc<dyn TurnWaitStore>,
+    clock: Arc<dyn Clock>,
 }
 
 impl WaitCorrelatingAgentEventIngress {
     pub fn new(inner: Arc<dyn AgentEventIngress>, wait_store: Arc<dyn TurnWaitStore>) -> Self {
-        Self { inner, wait_store }
+        Self {
+            inner,
+            wait_store,
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -59,7 +71,7 @@ impl AgentEventIngress for WaitCorrelatingAgentEventIngress {
                 status,
                 Some(envelope.payload.clone()),
                 error_message,
-                Utc::now(),
+                self.clock.now(),
             )
             .await?;
 
@@ -79,11 +91,12 @@ impl AgentEventIngress for WaitCorrelatingAgentEventIngress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::agent::envelope::{AgentEnvelopeKind, AGENT_ENVELOPE_SCHEMA_VERSION_V1};
+    use crate::domain::agent::envelope::{AGENT_ENVELOPE_SCHEMA_VERSION_V1, AgentEnvelopeKind};
     use crate::domain::agent::turn_wait::TurnWaitRecord;
     use crate::infrastructure::agent::in_memory_agent_event_ingress::InMemoryAgentEventIngress;
     use crate::infrastructure::agent::in_memory_turn_wait_store::InMemoryTurnWaitStore;
     use crate::ports::outbound::agent::AgentEventIngress;
+    use chrono::Utc;
     use serde_json::json;
 
     fn envelope(kind: AgentEnvelopeKind, turn_id: &str) -> AgentEnvelope {

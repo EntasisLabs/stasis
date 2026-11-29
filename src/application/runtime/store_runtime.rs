@@ -32,7 +32,7 @@ use crate::application::runtime::typed_job::{JobConsumer, TypedEnqueueBuilder, T
 use crate::application::telemetry::keys as metric_keys;
 use crate::application::telemetry::operation::{OperationTelemetry, runtime_event_type_name};
 use crate::application::telemetry::propagation::{
-    job_execute_span_attributes, parent_trace_context,
+    W3cTraceIds, job_execute_span_attributes, parent_trace_context,
 };
 use crate::application::telemetry::request_context::{
     inbound_trace_context_for_propagation, trace_id_for_enqueue,
@@ -82,6 +82,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     publish_policy: Arc<RwLock<OutboxPublishPolicy>>,
     clock: Arc<dyn Clock>,
     id_generator: Arc<dyn IdGenerator>,
+    trace_ids: Arc<W3cTraceIds>,
     metrics: Arc<dyn RuntimeMetrics>,
     tracing: Arc<dyn RuntimeTracing>,
     retention_policy: Arc<RwLock<RetentionPolicy>>,
@@ -134,6 +135,7 @@ where
             publish_policy: Arc::new(RwLock::new(OutboxPublishPolicy::default())),
             clock,
             id_generator,
+            trace_ids: Arc::new(W3cTraceIds::new()),
             metrics,
             tracing,
             retention_policy: Arc::new(RwLock::new(RetentionPolicy::default())),
@@ -153,6 +155,18 @@ where
 
     pub fn tracing(&self) -> Arc<dyn RuntimeTracing> {
         self.tracing.clone()
+    }
+
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
+    pub fn id_generator(&self) -> Arc<dyn IdGenerator> {
+        self.id_generator.clone()
+    }
+
+    pub fn trace_ids(&self) -> Arc<W3cTraceIds> {
+        self.trace_ids.clone()
     }
 
     pub fn configure_retention_policy(&self, policy: RetentionPolicy) -> Result<()> {
@@ -210,6 +224,7 @@ where
             &self.inbound_trigger_store,
             self.clock.as_ref(),
             self.id_generator.as_ref(),
+            self.trace_ids.as_ref(),
             trigger,
         )
         .await
@@ -220,6 +235,7 @@ where
             payload,
             self.clock.clone(),
             self.id_generator.clone(),
+            self.trace_ids.clone(),
             Arc::new(self.job_store.clone()),
         )
     }
@@ -710,6 +726,7 @@ where
         now: DateTime<Utc>,
         worker: &crate::domain::runtime::placement::WorkerCapabilities,
     ) -> Result<Option<String>> {
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let worker_started = Instant::now();
         let worker_parent = inbound_trace_context_for_propagation();
         let _worker_span = self.tracing.start_span_with_trace_context(
@@ -724,8 +741,9 @@ where
             .incr_counter(metric_keys::WORKER_PROCESS_ONCE_TOTAL, 1);
 
         self.recover_stale(now).await?;
-        // Native recovery may schedule an immediate retry after the caller sampled `now`.
-        let now = now.max(self.clock.now());
+        // `now` is authoritative. Callers that want the injected clock pass
+        // `clock.now()` (`process_once_now`). Do not mix in a second wall-clock
+        // sample: that overrides a simulation clock whenever wall time is later.
 
         let Some(mut job) = self
             .job_store
@@ -746,6 +764,7 @@ where
             return Ok(None);
         };
         job = running;
+        #[allow(clippy::disallowed_methods)] // metrics duration only
         let processing_started = Instant::now();
 
         let handler = {

@@ -21,7 +21,6 @@ use crate::domain::runtime::job_continuation::{
 use crate::domain::runtime::outbox::{OutboxEvent, OutboxStatus, RuntimeEvent, RuntimeEventType};
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
 use crate::domain::runtime::recurring::RecurringDefinition;
-use chrono::Utc;
 use std::collections::HashMap;
 
 fn err(message: impl std::fmt::Display) -> StasisError {
@@ -77,7 +76,7 @@ pub(crate) fn import_legacy_sources(io: &mut dyn SqlIo) -> Result<()> {
 }
 
 fn stamp_retention(state: &mut NativeState) {
-    let now = Utc::now();
+    let now = crate::infrastructure::runtime::system_clock::SystemClock.now();
     for receipt in state.receipts.values_mut() {
         if receipt.retained_at.is_none() {
             receipt.retained_at = Some(now);
