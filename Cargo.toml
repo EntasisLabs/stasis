@@ -53,7 +53,7 @@ path = "src/bin/stasis_dashboard.rs"
 required-features = ["dashboard"]
 
 [workspace]
-members = [".", "stasis-macros", "stasisd", "stasis-wasm", "stasis-demo-host"]
+members = [".", "stasis-macros", "stasisd", "stasis-wasm", "stasis-demo-host", "stasis-sim"]
 resolver = "2"
 
 [workspace.lints.clippy]

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`stasis-sim` (publish = false).** Dev-only deterministic simulation of one node: sim clock, per-subsystem seeds, an op script, and the same script against in-memory, native SQLite, and the Durable Object executor. Memory versus SQLite (and the executor) is the differential oracle. `DST_SEED` replays one seed. Fault injection is a stub on the script runner so a later phase can drop, crash, and delay without a new driver.
 - **Injectable clock and id generator.** `StasisRuntimeBuilder::with_clock` / `with_id_generator` and `RuntimeSdk::clock`. `process_once` and `publish_pending_events` read that clock. The passed timestamp is authoritative: `StoreRuntime::process_once` no longer does `now.max(clock.now())`, which previously let wall time override a simulation clock.
 - Job handlers, cluster and delivery use cases, identity and locus stores, the HTTP cluster forwarder, and trace ids take the runtime clock or a per-instance sequence instead of `Utc::now()` and process-global counters. The default builder still uses `SystemClock` and `AtomicIdGenerator` starting at 1.
 - `list_by_state`, `list_expired_leases`, and recurring `list` / `lease_due` return rows sorted by id.
