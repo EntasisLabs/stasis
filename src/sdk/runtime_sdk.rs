@@ -68,6 +68,17 @@ impl RuntimeSdk {
         Self { runtime }
     }
 
+    /// Opt in on an already-built SDK handle. Later SDK/worker clones share the cache.
+    pub fn with_workload_cache(mut self, cache: crate::workload_cache::WorkloadCache) -> Self {
+        self.runtime.set_workload_cache(cache);
+        self
+    }
+
+    /// Access the cache also injected into handler contexts, if configured.
+    pub fn workload_cache(&self) -> Option<&crate::workload_cache::WorkloadCache> {
+        self.runtime.workload_cache()
+    }
+
     /// Builds an in-memory runtime facade with default wiring.
     pub async fn in_memory() -> Result<Self> {
         Self::from_builder(StasisRuntimeBuilder::new(RuntimeBackend::InMemory)).await

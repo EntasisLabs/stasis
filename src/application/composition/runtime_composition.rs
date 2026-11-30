@@ -204,6 +204,26 @@ pub enum RuntimeComposition {
 }
 
 impl RuntimeComposition {
+    pub(crate) fn set_workload_cache(&mut self, cache: crate::workload_cache::WorkloadCache) {
+        match self {
+            Self::InMemory(rt) => rt.set_workload_cache(cache),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(rt) => rt.set_workload_cache(cache),
+            #[cfg(feature = "surreal")]
+            Self::Surreal(rt) => rt.set_workload_cache(cache),
+        }
+    }
+
+    pub(crate) fn workload_cache(&self) -> Option<&crate::workload_cache::WorkloadCache> {
+        match self {
+            Self::InMemory(rt) => rt.workload_cache(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(rt) => rt.workload_cache(),
+            #[cfg(feature = "surreal")]
+            Self::Surreal(rt) => rt.workload_cache(),
+        }
+    }
+
     pub fn clock(&self) -> Arc<dyn Clock> {
         match self {
             Self::InMemory(runtime) => runtime.clock(),

@@ -23,6 +23,7 @@ use crate::ports::outbound::runtime::id_generator::IdGenerator;
 use crate::ports::outbound::runtime::job_continuation_store::JobContinuationStore;
 use crate::ports::outbound::runtime::job_store::JobStore;
 use crate::ports::outbound::runtime::outbox_store::OutboxStore;
+use crate::workload_cache::WorkloadCache;
 
 #[derive(Debug)]
 pub enum JobConsumeError {
@@ -149,6 +150,7 @@ pub struct JobContext {
     ///
     /// `Mutex` rather than `RefCell` so `&JobContext` stays `Sync` and wait futures stay `Send`.
     seen_steps: Arc<Mutex<BTreeSet<String>>>,
+    workload_cache: Option<WorkloadCache>,
 }
 
 impl JobContext {
@@ -186,6 +188,32 @@ impl JobContext {
             app_services: services.app_services.clone(),
             services,
             seen_steps: Arc::new(Mutex::new(BTreeSet::new())),
+            workload_cache: None,
+        }
+    }
+
+    pub(crate) fn with_workload_cache(mut self, cache: Option<WorkloadCache>) -> Self {
+        self.workload_cache = cache;
+        self
+    }
+
+    /// The explicitly configured workload cache, if present. No jobs are cached automatically.
+    pub fn workload_cache(&self) -> Option<&WorkloadCache> {
+        self.workload_cache.as_ref()
+    }
+
+    /// Cache a successful load if configured; otherwise call the loader directly.
+    pub async fn load_cached<E, F>(
+        &self,
+        key: &str,
+        load: impl FnOnce() -> F,
+    ) -> std::result::Result<Arc<[u8]>, E>
+    where
+        F: Future<Output = std::result::Result<Vec<u8>, E>>,
+    {
+        match self.workload_cache() {
+            Some(cache) => cache.get_or_try_insert_with(key, load).await,
+            None => load().await.map(Arc::from),
         }
     }
 
