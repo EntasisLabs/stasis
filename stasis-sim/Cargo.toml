@@ -1,0 +1,19 @@
+[package]
+name = "stasis-sim"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Dev-only deterministic simulation harness for the Stasis runtime. Not a production dependency."
+
+[dependencies]
+stasis-rs = { path = "..", default-features = false, features = ["sqlite"] }
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

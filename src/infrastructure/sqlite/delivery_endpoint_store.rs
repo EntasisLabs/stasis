@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use chrono::Utc;
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::delivery_endpoint::{
@@ -13,11 +17,20 @@ use super::session::SqliteSession;
 #[derive(Clone)]
 pub struct SqliteDeliveryEndpointStore {
     session: SqliteSession,
+    clock: Arc<dyn Clock>,
 }
 
 impl SqliteDeliveryEndpointStore {
     pub fn new(session: SqliteSession) -> Self {
-        Self { session }
+        Self {
+            session,
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn protocol_str(protocol: DeliveryProtocol) -> &'static str {
@@ -110,7 +123,11 @@ impl DeliveryEndpointStore for SqliteDeliveryEndpointStore {
     async fn set_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<bool> {
         Ok(self.session.execute(
             "UPDATE delivery_endpoint SET enabled = ?1, updated_at = ?2 WHERE endpoint_id = ?3",
-            rusqlite::params![i64::from(enabled), encode_time(Utc::now()), endpoint_id],
+            rusqlite::params![
+                i64::from(enabled),
+                encode_time(self.clock.now()),
+                endpoint_id
+            ],
         )? > 0)
     }
 
@@ -118,7 +135,7 @@ impl DeliveryEndpointStore for SqliteDeliveryEndpointStore {
         if let Some(existing) = self.get(&endpoint.endpoint_id).await? {
             let mut record = endpoint.into_record();
             record.created_at = existing.created_at;
-            record.updated_at = Utc::now();
+            record.updated_at = self.clock.now();
             self.session.execute(
                 "UPDATE delivery_endpoint SET
                     name = ?1, protocol = ?2, target = ?3, metadata = ?4, enabled = ?5,

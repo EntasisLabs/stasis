@@ -1,4 +1,5 @@
 //! Thin OpenAI loopback proxy + public mint endpoint for the runstasis.io demo.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 //!
 //! The binary (`stasis-demo-host`) holds `OPENAI_API_KEY`, shares the proxy
 //! through `urspace::Site`, and mints subject-bound `usi1.` tokens. This library

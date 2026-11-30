@@ -1,7 +1,50 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{DateTime, Utc};
+
 use crate::application::config::env::{non_empty, with_default};
+use crate::application::runtime::runtime_factory::RuntimeFactory;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::Job;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::runtime_tracing::{OtelAttribute, TraceContext};
+
+/// Per-runtime W3C trace-id sequence. The zero-argument
+/// [`generate_w3c_trace_id`] keeps a process default for callers that have no
+/// runtime; job enqueue uses the runtime's own instance.
+#[derive(Debug)]
+pub struct W3cTraceIds {
+    seq: AtomicU64,
+}
+
+impl W3cTraceIds {
+    pub const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(1),
+        }
+    }
+
+    pub fn next(&self, now: DateTime<Utc>) -> String {
+        let nanos = now.timestamp_nanos_opt().unwrap_or(0) as u64;
+        let counter = self.seq.fetch_add(1, Ordering::Relaxed);
+        format!("{nanos:016x}{counter:016x}")
+    }
+
+    pub fn next_with(&self, clock: &dyn Clock) -> String {
+        self.next(clock.now())
+    }
+}
+
+impl Default for W3cTraceIds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn process_trace_ids() -> &'static W3cTraceIds {
+    static IDS: W3cTraceIds = W3cTraceIds::new();
+    &IDS
+}
 
 /// How job traces link to OpenTelemetry parent contexts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +113,10 @@ pub fn parse_traceparent(header: &str) -> Result<TraceContext> {
     })
 }
 
+/// Process-default trace id. Prefer [`W3cTraceIds`] owned by a runtime when
+/// the same process runs more than one engine.
 pub fn generate_w3c_trace_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TRACE_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
-    let counter = TRACE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{:016x}{:016x}", nanos, counter)
+    process_trace_ids().next_with(RuntimeFactory::default_clock().as_ref())
 }
 
 pub fn parent_trace_context(job_trace_id: &str) -> Option<TraceContext> {

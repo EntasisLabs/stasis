@@ -156,6 +156,28 @@ impl JobHandler for SequentialPatternJobHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
+        self.execute_at(
+            job,
+            crate::infrastructure::runtime::system_clock::SystemClock::shared(),
+        )
+        .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        job: &Job,
+        ctx: crate::application::runtime::job_context::JobContext,
+    ) -> Result<JobExecutionOutcome> {
+        self.execute_at(job, ctx.clock()).await
+    }
+}
+
+impl SequentialPatternJobHandler {
+    async fn execute_at(
+        &self,
+        job: &Job,
+        clock: &dyn crate::ports::outbound::runtime::clock::Clock,
+    ) -> Result<JobExecutionOutcome> {
         let payload = match Self::parse_payload(&job.payload_ref) {
             Ok(payload) => payload,
             Err(message) => return Ok(Self::build_failure(message)),
@@ -170,7 +192,7 @@ impl JobHandler for SequentialPatternJobHandler {
             stages,
         } = payload;
 
-        let now = Utc::now();
+        let now = clock.now();
         let thread_id = thread_id.unwrap_or_else(|| job.correlation_id.clone());
         self.ensure_thread(&thread_id, now).await;
         self.append_thread_event(
@@ -233,7 +255,7 @@ impl JobHandler for SequentialPatternJobHandler {
             &thread_id,
             "orchestration.sequential.completed",
             response.final_text.clone(),
-            Utc::now(),
+            clock.now(),
         )
         .await;
 

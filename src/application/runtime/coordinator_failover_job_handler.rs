@@ -81,12 +81,34 @@ impl JobHandler for CoordinatorFailoverJobHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
+        self.execute_at(
+            job,
+            crate::infrastructure::runtime::system_clock::SystemClock::shared(),
+        )
+        .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        job: &Job,
+        ctx: crate::application::runtime::job_context::JobContext,
+    ) -> Result<JobExecutionOutcome> {
+        self.execute_at(job, ctx.clock()).await
+    }
+}
+
+impl CoordinatorFailoverJobHandler {
+    async fn execute_at(
+        &self,
+        job: &Job,
+        clock: &dyn crate::ports::outbound::runtime::clock::Clock,
+    ) -> Result<JobExecutionOutcome> {
         let payload = match Self::parse_payload(&job.payload_ref) {
             Ok(payload) => payload,
             Err(message) => return Ok(Self::failure(message)),
         };
 
-        let now = Utc::now();
+        let now = clock.now();
         let nodes = match self.cluster_store.list().await {
             Ok(nodes) => nodes,
             Err(err) => {

@@ -320,7 +320,7 @@ impl StasisDurableSqlite {
                 preferences: Default::default(),
                 status: "active".into(),
                 version: 1,
-                updated_at: chrono::Utc::now(),
+                updated_at: self.inner.clock().now(),
             })
             .map_err(js_err)?;
         self.identity
@@ -329,7 +329,7 @@ impl StasisDurableSqlite {
                 display_name: display_name.to_string(),
                 status: "active".into(),
                 version: 1,
-                updated_at: chrono::Utc::now(),
+                updated_at: self.inner.clock().now(),
             })
             .map_err(js_err)
     }

@@ -1,3 +1,13 @@
+//! Surreal job rows.
+//!
+//! Rust timestamps go through the injected [`Clock`](crate::ports::outbound::runtime::clock::Clock).
+//! SQL in this module and in `execution_transactions.surql.rs` still uses Surreal's
+//! `time::now()` as the trusted commit clock inside the database transaction.
+//! That clock is not simulatable (the Surreal client also drives its own tasks).
+//! Leave `time::now()` in place and cover Surreal with parity tests only.
+
+use std::sync::Arc;
+
 use crate::infrastructure::runtime::surreal_durable_wait_store::WaitRow;
 use crate::infrastructure::runtime::surreal_job_continuation_store::ContinuationRow;
 #[path = "execution_transactions.surql.rs"]
@@ -19,6 +29,8 @@ use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{BackoffPolicy, Job, JobState};
 use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::job_store::JobStore;
 
 #[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
@@ -49,21 +61,25 @@ impl From<BackoffPolicyRecord> for BackoffPolicy {
 pub struct SurrealJobStore {
     db: Surreal<Any>,
     table: String,
+    clock: Arc<dyn Clock>,
 }
 
 impl SurrealJobStore {
     pub fn new(db: Surreal<Any>) -> Self {
-        Self {
-            db,
-            table: "job".to_string(),
-        }
+        Self::with_table(db, "job")
     }
 
     pub fn with_table(db: Surreal<Any>, table: impl Into<String>) -> Self {
         Self {
             db,
             table: table.into(),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn db(&self) -> Surreal<Any> {
@@ -402,14 +418,14 @@ impl JobStore for SurrealJobStore {
         else {
             return Ok(None);
         };
-        let (job, event, receipt) = cancellation(&current, Utc::now());
+        let (job, event, receipt) = cancellation(&current, self.clock.now());
         let key = event.event_id.clone();
         let cleanup = ExecutionGrant::from_job(&current).map(|grant| CleanupRecord {
             grant,
             evidence_json: None,
             return_observations: Vec::new(),
             acknowledged_at: None,
-            retained_at: Some(Utc::now()),
+            retained_at: Some(self.clock.now()),
         });
         let cleanup = cleanup.map(CleanupDbRecord::from_cleanup).transpose()?;
         let result = self
@@ -548,7 +564,7 @@ impl JobStore for SurrealJobStore {
             return Ok(None);
         };
         let p =
-            crate::application::runtime::execution_commit::operator_failure(&current, Utc::now());
+            crate::application::runtime::execution_commit::operator_failure(&current, self.clock.now());
         let job = p.job.clone();
         let key = p.outbox.event_id.clone();
         let cleanup = ExecutionGrant::from_job(&current).map(|grant| CleanupDbRecord {
@@ -558,7 +574,7 @@ impl JobStore for SurrealJobStore {
             evidence_json: None,
             return_observations: Vec::new(),
             acknowledged_at: None,
-            retained_at: Some(Utc::now()),
+            retained_at: Some(self.clock.now()),
         });
         let response = self
             .db
@@ -779,7 +795,7 @@ impl JobStore for SurrealJobStore {
                 jobs.push(job);
             }
         }
-
+        jobs.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(jobs)
     }
 
@@ -821,6 +837,7 @@ impl JobStore for SurrealJobStore {
                 jobs.push(job);
             }
         }
+        jobs.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(jobs)
     }
 
@@ -1075,7 +1092,7 @@ COMMIT TRANSACTION;
             .as_ref()
             .filter(|_| canonical_base_valid)
             .unwrap_or(snapshot);
-        let p = publication(base, outcome.clone(), Utc::now());
+        let p = publication(base, outcome.clone(), self.clock.now());
         let key = format!("{}:execution:{}", snapshot.id, grant.epoch);
         let receipt = ReceiptRecord::from_receipt(&key, &p.receipt)?;
         let response = self

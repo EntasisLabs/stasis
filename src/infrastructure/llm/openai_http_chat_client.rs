@@ -2,6 +2,7 @@
 //!
 //! Compiles with `llm-openai-http` when `llm-genai` is off (WASM / slim hosts).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
@@ -16,25 +17,28 @@ use crate::ports::outbound::portable_chat::{
     ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatRole, ChatTool, ToolCall,
 };
 
-static TOOL_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
-
 /// OpenAI-spec chat client used by prompt / tool-loop handlers on the WASM guest.
 #[derive(Clone, Debug)]
 pub struct OpenAiHttpChatClient<T = ReqwestOpenAiTransport> {
     gateway: OpenAiHttpGateway<T>,
+    tool_seq: Arc<AtomicU64>,
 }
 
 impl OpenAiHttpChatClient<ReqwestOpenAiTransport> {
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             gateway: OpenAiHttpGateway::new(api_key, model),
+            tool_seq: Arc::new(AtomicU64::new(1)),
         }
     }
 }
 
 impl<T: OpenAiHttpTransport> OpenAiHttpChatClient<T> {
     pub fn with_gateway(gateway: OpenAiHttpGateway<T>) -> Self {
-        Self { gateway }
+        Self {
+            gateway,
+            tool_seq: Arc::new(AtomicU64::new(1)),
+        }
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
@@ -83,7 +87,7 @@ impl<T: OpenAiHttpTransport + Send + Sync> AiChatClient for OpenAiHttpChatClient
         }
 
         let response = self.gateway.post_chat_completions(body).await?;
-        chat_response_from_openai(&response, self.gateway.model())
+        chat_response_from_openai(&response, self.gateway.model(), &self.tool_seq)
     }
 }
 
@@ -140,7 +144,11 @@ fn openai_tool(tool: &ChatTool) -> Value {
     })
 }
 
-fn chat_response_from_openai(response: &Value, model: &str) -> Result<ChatResponse> {
+fn chat_response_from_openai(
+    response: &Value,
+    model: &str,
+    seq: &AtomicU64,
+) -> Result<ChatResponse> {
     if let Some(message) = api_error_message(response) {
         return Err(StasisError::PortFailure(message));
     }
@@ -151,11 +159,9 @@ fn chat_response_from_openai(response: &Value, model: &str) -> Result<ChatRespon
         ))
     })?;
 
-    let text = choice_message
-        .get("content")
-        .and_then(message_content_text);
+    let text = choice_message.get("content").and_then(message_content_text);
 
-    let tool_calls = parse_tool_calls(choice_message.get("tool_calls"));
+    let tool_calls = parse_tool_calls(choice_message.get("tool_calls"), seq);
 
     if text.is_none() && tool_calls.is_empty() {
         return Err(StasisError::PortFailure(format!(
@@ -166,7 +172,7 @@ fn chat_response_from_openai(response: &Value, model: &str) -> Result<ChatRespon
     Ok(ChatResponse { text, tool_calls })
 }
 
-fn parse_tool_calls(raw: Option<&Value>) -> Vec<ToolCall> {
+fn parse_tool_calls(raw: Option<&Value>, seq: &AtomicU64) -> Vec<ToolCall> {
     let Some(Value::Array(items)) = raw else {
         return Vec::new();
     };
@@ -179,12 +185,7 @@ fn parse_tool_calls(raw: Option<&Value>) -> Vec<ToolCall> {
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .unwrap_or_else(|| {
-                    format!(
-                        "call_auto_{}",
-                        TOOL_CALL_SEQ.fetch_add(1, Ordering::Relaxed)
-                    )
-                });
+                .unwrap_or_else(|| format!("call_auto_{}", seq.fetch_add(1, Ordering::Relaxed)));
             let fn_arguments = match function.get("arguments") {
                 Some(Value::String(raw)) => serde_json::from_str(raw).unwrap_or(json!({})),
                 Some(value) => value.clone(),

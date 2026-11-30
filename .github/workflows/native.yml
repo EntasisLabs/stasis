@@ -1,0 +1,89 @@
+name: native
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 8 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  clippy:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Disallow wall-clock calls outside Clock
+        run: cargo clippy -p stasis-rs --no-default-features --features dashboard,llm-genai -- -D clippy::disallowed_methods
+
+      - name: Disallow wall-clock calls in the sim harness
+        run: cargo clippy -p stasis-sim -- -D clippy::disallowed_methods
+
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Library and integration tests
+        run: cargo test -p stasis-rs --lib --tests --no-default-features --features dashboard,llm-genai -- --test-threads=8
+
+  dst:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fixed DST seeds in release
+        run: cargo test -p stasis-sim --release -- --test-threads=1
+
+      - name: Upload failing seed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dst-failure
+          path: dst-failure.txt
+          if-no-files-found: ignore
+
+  dst-nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Many DST seeds in release
+        env:
+          DST_SEEDS: "200"
+          DST_STEPS: "80"
+        run: cargo test -p stasis-sim --release -- --nocapture --test-threads=1
+
+      - name: Upload failing seed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dst-nightly-failure
+          path: dst-failure.txt
+          if-no-files-found: ignore

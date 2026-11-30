@@ -1,5 +1,8 @@
 use chrono::{DateTime, Utc};
 
+use crate::application::runtime::runtime_factory::RuntimeFactory;
+use crate::ports::outbound::runtime::clock::Clock;
+
 use crate::application::orchestration::runtime_job_payloads::{
     AgentSessionJobPayload, AgentTurnJobPayload, AgentTurnWaitableJobPayload,
     ConcurrentPatternJobPayload, HandoffPatternJobPayload, MemoryAggregateJobPayload,
@@ -150,7 +153,7 @@ impl RuntimeWorkflowJobBuilder {
             trace_id: None,
             input_provenance: Some(ProvenanceRef::sttp("sttp:in:stasis:workflow")),
             placement: PlacementConstraints::default(),
-            scheduled_at: Utc::now(),
+            scheduled_at: RuntimeFactory::default_clock().now(),
             backoff_policy: BackoffPolicy::default(),
         })
     }
@@ -222,6 +225,12 @@ impl RuntimeWorkflowJobBuilder {
 
     pub fn with_scheduled_at(mut self, scheduled_at: DateTime<Utc>) -> Self {
         self.scheduled_at = scheduled_at;
+        self
+    }
+
+    /// Restamp `scheduled_at` from `clock` unless a later `with_scheduled_at` overrides it.
+    pub fn with_clock(mut self, clock: &dyn Clock) -> Self {
+        self.scheduled_at = clock.now();
         self
     }
 

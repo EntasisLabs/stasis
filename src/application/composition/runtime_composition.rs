@@ -29,6 +29,7 @@ use crate::infrastructure::memory::locus_node_store_factory::{
 };
 #[cfg(feature = "surreal")]
 use crate::infrastructure::memory::surreal_identity_memory_store::SurrealIdentityMemoryStore;
+use crate::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use crate::infrastructure::runtime::endpoint_routing_event_publisher::EndpointRoutingEventPublisher;
 #[cfg(all(
     feature = "grapheme",
@@ -53,6 +54,7 @@ use crate::infrastructure::runtime::surreal_delivery_endpoint_store::SurrealDeli
 use crate::infrastructure::runtime::surreal_endpoint_delivery_status_store::SurrealEndpointDeliveryStatusStore;
 #[cfg(feature = "surreal")]
 use crate::infrastructure::runtime::surreal_thread_store::SurrealThreadStore;
+use crate::infrastructure::runtime::system_clock::SystemClock;
 #[cfg(feature = "sqlite")]
 use crate::infrastructure::sqlite::cluster_node_store::SqliteClusterNodeStore;
 #[cfg(feature = "sqlite")]
@@ -71,11 +73,13 @@ use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 use crate::ports::outbound::memory::memory_context_reader::MemoryContextReader;
 use crate::ports::outbound::memory::memory_context_writer::MemoryContextWriter;
 use crate::ports::outbound::memory::memory_operations::MemoryOperations;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::cluster_node_store::ClusterNodeStore;
 use crate::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 use crate::ports::outbound::runtime::endpoint_delivery_status_store::EndpointDeliveryStatusStore;
 use crate::ports::outbound::runtime::endpoint_routing_policy::EndpointRoutingPolicy;
 use crate::ports::outbound::runtime::endpoint_transport_publisher::EndpointTransportPublisher;
+use crate::ports::outbound::runtime::id_generator::IdGenerator;
 use crate::ports::outbound::runtime::runtime_metrics::RuntimeMetrics;
 use crate::ports::outbound::runtime::runtime_tracing::RuntimeTracing;
 use crate::ports::outbound::runtime::thread_store::ThreadStore;
@@ -196,6 +200,26 @@ pub enum RuntimeComposition {
 }
 
 impl RuntimeComposition {
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        match self {
+            Self::InMemory(runtime) => runtime.clock(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(runtime) => runtime.clock(),
+            #[cfg(feature = "surreal")]
+            Self::Surreal(runtime) => runtime.clock(),
+        }
+    }
+
+    pub fn id_generator(&self) -> Arc<dyn IdGenerator> {
+        match self {
+            Self::InMemory(runtime) => runtime.id_generator(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(runtime) => runtime.id_generator(),
+            #[cfg(feature = "surreal")]
+            Self::Surreal(runtime) => runtime.id_generator(),
+        }
+    }
+
     pub fn replace_telemetry(
         &mut self,
         metrics: Arc<dyn RuntimeMetrics>,
@@ -214,12 +238,22 @@ impl RuntimeComposition {
 pub struct RuntimeFactory;
 
 impl RuntimeFactory {
+    pub fn default_clock() -> Arc<dyn Clock> {
+        Arc::new(SystemClock)
+    }
+
+    pub fn default_id_generator() -> Arc<dyn IdGenerator> {
+        Arc::new(AtomicIdGenerator::new(1))
+    }
+
     #[cfg(feature = "surreal")]
     async fn connect_surreal_any(
         endpoint: &str,
         namespace: String,
         database: String,
         auth: Option<SurrealAuth>,
+        clock: Arc<dyn Clock>,
+        id_generator: Arc<dyn IdGenerator>,
     ) -> Result<RuntimeComposition> {
         #[cfg(all(target_arch = "wasm32", not(feature = "surreal-native")))]
         {
@@ -251,29 +285,54 @@ impl RuntimeFactory {
 
         SurrealIdentityMemoryStore::ensure_schema_for_db(&db).await?;
 
-        Ok(RuntimeComposition::Surreal(SurrealRuntime::new(db)))
+        Ok(RuntimeComposition::Surreal(
+            SurrealRuntime::with_dependencies(db, clock, id_generator),
+        ))
     }
 
     pub async fn build(config: RuntimeBackend) -> Result<RuntimeComposition> {
+        Self::build_with(config, None, None).await
+    }
+
+    /// Build a runtime. `None` clock and id generator use [`SystemClock`] and a
+    /// fresh [`AtomicIdGenerator`] starting at 1, matching [`InMemoryRuntime::new`].
+    pub async fn build_with(
+        config: RuntimeBackend,
+        clock: Option<Arc<dyn Clock>>,
+        id_generator: Option<Arc<dyn IdGenerator>>,
+    ) -> Result<RuntimeComposition> {
+        let clock = clock.unwrap_or_else(Self::default_clock);
+        let id_generator = id_generator.unwrap_or_else(Self::default_id_generator);
         match config {
-            RuntimeBackend::InMemory => Ok(RuntimeComposition::InMemory(InMemoryRuntime::new())),
+            RuntimeBackend::InMemory => Ok(RuntimeComposition::InMemory(
+                InMemoryRuntime::with_dependencies(clock, id_generator),
+            )),
             #[cfg(feature = "sqlite")]
             RuntimeBackend::Sqlite { path } => {
-                Ok(RuntimeComposition::Sqlite(SqliteRuntime::open_path(path)?))
+                let session = crate::infrastructure::sqlite::session::SqliteSession::open(&path)?;
+                let runtime = SqliteRuntime::with_dependencies(session, clock, id_generator);
+                runtime.job_store.validate()?;
+                Ok(RuntimeComposition::Sqlite(runtime))
             }
             #[cfg(feature = "surreal-native")]
             RuntimeBackend::SurrealMem {
                 namespace,
                 database,
                 auth,
-            } => Self::connect_surreal_any("mem://", namespace, database, auth).await,
+            } => {
+                Self::connect_surreal_any("mem://", namespace, database, auth, clock, id_generator)
+                    .await
+            }
             #[cfg(feature = "surreal")]
             RuntimeBackend::SurrealWs {
                 endpoint,
                 namespace,
                 database,
                 auth,
-            } => Self::connect_surreal_any(&endpoint, namespace, database, auth).await,
+            } => {
+                Self::connect_surreal_any(&endpoint, namespace, database, auth, clock, id_generator)
+                    .await
+            }
             #[cfg(feature = "surreal-native")]
             RuntimeBackend::SurrealKv {
                 path,
@@ -286,7 +345,8 @@ impl RuntimeFactory {
                 } else {
                     format!("surrealkv://{path}")
                 };
-                Self::connect_surreal_any(&endpoint, namespace, database, auth).await
+                Self::connect_surreal_any(&endpoint, namespace, database, auth, clock, id_generator)
+                    .await
             }
         }
     }
@@ -388,6 +448,7 @@ impl RuntimeFactory {
     pub async fn resolve_identity_memory_store(
         runtime: &RuntimeComposition,
         configured: Option<Arc<dyn IdentityMemoryStore>>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Option<Arc<dyn IdentityMemoryStore>>> {
         if configured.is_some() {
             return Ok(configured);
@@ -396,11 +457,11 @@ impl RuntimeFactory {
             RuntimeComposition::InMemory(_) => Ok(None),
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => Ok(Some(Arc::new(
-                SqliteIdentityMemoryStore::from_session(rt.job_store.session()),
+                SqliteIdentityMemoryStore::from_session(rt.job_store.session()).with_clock(clock),
             ))),
             #[cfg(feature = "surreal")]
             RuntimeComposition::Surreal(rt) => {
-                let store = SurrealIdentityMemoryStore::new(rt.job_store.db());
+                let store = SurrealIdentityMemoryStore::new(rt.job_store.db()).with_clock(clock);
                 store.ensure_schema().await?;
                 Ok(Some(Arc::new(store)))
             }

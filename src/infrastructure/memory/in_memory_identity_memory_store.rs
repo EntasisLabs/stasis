@@ -4,8 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::infrastructure::memory::identity_context_filter::{
@@ -16,27 +19,24 @@ use crate::infrastructure::memory::identity_memory_store_shared::{
 };
 use crate::ports::outbound::memory::identity_memory_models::{
     ChannelProfileEntity, CommitEntityUpdateRequest, CommitEntityUpdateResponse, CommitOutcomeCode,
-    ContactEntity, EntityUpdateProposalRecord, GetIdentityContextRequest, GetIdentityContextResponse,
-    IdentityEntityType, ListEntityHistoryRequest, ListEntityHistoryResponse, PersonaEntity,
-    PolicyProfileEntity, ProposalState, ProposeEntityUpdateRequest, ProposeEntityUpdateResponse,
-    RelationshipEntity, RelationshipKind, RelationshipStatus, RelationshipTransitionEvent,
-    RollbackEntityVersionRequest, RollbackEntityVersionResponse, UpdateTier,
+    ContactEntity, EntityUpdateProposalRecord, GetIdentityContextRequest,
+    GetIdentityContextResponse, IdentityEntityType, ListEntityHistoryRequest,
+    ListEntityHistoryResponse, PersonaEntity, PolicyProfileEntity, ProposalState,
+    ProposeEntityUpdateRequest, ProposeEntityUpdateResponse, RelationshipEntity, RelationshipKind,
+    RelationshipStatus, RelationshipTransitionEvent, RollbackEntityVersionRequest,
+    RollbackEntityVersionResponse, UpdateTier,
 };
 use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 
 const DEFAULT_GRAPH_MAX_DEPTH: usize = 2;
 const DEFAULT_TRUST_DELTA_MAX_PER_WINDOW: f32 = 0.03;
-static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn next_id(prefix: &str) -> String {
-    let n = ID_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-    format!("{prefix}_{}_{n}", Utc::now().timestamp_micros())
-}
-
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct InMemoryIdentityMemoryStore {
     personas: Arc<RwLock<HashMap<String, PersonaEntity>>>,
-    users: Arc<RwLock<HashMap<String, crate::ports::outbound::memory::identity_memory_models::UserEntity>>>,
+    users: Arc<
+        RwLock<HashMap<String, crate::ports::outbound::memory::identity_memory_models::UserEntity>>,
+    >,
     contacts: Arc<RwLock<HashMap<String, ContactEntity>>>,
     channels: Arc<RwLock<HashMap<String, ChannelProfileEntity>>>,
     policies: Arc<RwLock<HashMap<String, PolicyProfileEntity>>>,
@@ -44,9 +44,46 @@ pub struct InMemoryIdentityMemoryStore {
     relationship_versions: Arc<RwLock<HashMap<String, BTreeMap<i32, RelationshipEntity>>>>,
     proposals: Arc<RwLock<HashMap<String, EntityUpdateProposalRecord>>>,
     transitions: Arc<RwLock<Vec<RelationshipTransitionEvent>>>,
+    clock: Arc<dyn Clock>,
+    ids: Arc<AtomicU64>,
+}
+
+impl Default for InMemoryIdentityMemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InMemoryIdentityMemoryStore {
+    pub fn new() -> Self {
+        Self::with_clock(Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            personas: Arc::new(RwLock::new(HashMap::new())),
+            users: Arc::new(RwLock::new(HashMap::new())),
+            contacts: Arc::new(RwLock::new(HashMap::new())),
+            channels: Arc::new(RwLock::new(HashMap::new())),
+            policies: Arc::new(RwLock::new(HashMap::new())),
+            relationships: Arc::new(RwLock::new(HashMap::new())),
+            relationship_versions: Arc::new(RwLock::new(HashMap::new())),
+            proposals: Arc::new(RwLock::new(HashMap::new())),
+            transitions: Arc::new(RwLock::new(Vec::new())),
+            clock,
+            ids: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    fn next_id(&self, prefix: &str) -> String {
+        let n = self.ids.fetch_add(1, AtomicOrdering::Relaxed);
+        format!("{prefix}_{}_{n}", self.now().timestamp_micros())
+    }
+
     pub fn upsert_persona(&self, persona: PersonaEntity) -> Result<()> {
         let mut state = self
             .personas
@@ -108,7 +145,10 @@ impl InMemoryIdentityMemoryStore {
         let id = relationship.relationship_id.clone();
         let version = relationship.version;
         rels.insert(id.clone(), relationship.clone());
-        versions.entry(id).or_default().insert(version, relationship);
+        versions
+            .entry(id)
+            .or_default()
+            .insert(version, relationship);
         Ok(())
     }
 
@@ -156,18 +196,26 @@ impl InMemoryIdentityMemoryStore {
     fn classify_field_path(path: &str) -> UpdateTier {
         match path {
             // approval-required
-            "status" | "trust_level" | "autonomy_scope.allow" | "autonomy_scope.deny"
-            | "autonomy_scope.approval_required" | "approval_profile_id"
-            | "escalation_policy.mode" | "parent_relationship_id"
-            | "governing_relationship_ids" | "source_entity_ref.entity_type"
-            | "source_entity_ref.entity_id" | "target_entity_ref.entity_type"
+            "status"
+            | "trust_level"
+            | "autonomy_scope.allow"
+            | "autonomy_scope.deny"
+            | "autonomy_scope.approval_required"
+            | "approval_profile_id"
+            | "escalation_policy.mode"
+            | "parent_relationship_id"
+            | "governing_relationship_ids"
+            | "source_entity_ref.entity_type"
+            | "source_entity_ref.entity_id"
+            | "target_entity_ref.entity_type"
             | "target_entity_ref.entity_id" => UpdateTier::ApprovalRequired,
 
             // confirm-required
-            "interruption_policy.quiet_hours" | "interruption_policy.allow_urgent_only"
-            | "escalation_policy.fallback" | "policy_tags" | "relationship_kind" => {
-                UpdateTier::ConfirmRequired
-            }
+            "interruption_policy.quiet_hours"
+            | "interruption_policy.allow_urgent_only"
+            | "escalation_policy.fallback"
+            | "policy_tags"
+            | "relationship_kind" => UpdateTier::ConfirmRequired,
 
             _ => UpdateTier::AutoCommit,
         }
@@ -225,7 +273,11 @@ impl InMemoryIdentityMemoryStore {
         matches!(tier, UpdateTier::ApprovalRequired)
     }
 
-    fn material_bridge_reason(patch: &Value, from: Option<RelationshipStatus>, to: Option<RelationshipStatus>) -> Option<String> {
+    fn material_bridge_reason(
+        patch: &Value,
+        from: Option<RelationshipStatus>,
+        to: Option<RelationshipStatus>,
+    ) -> Option<String> {
         if from != to {
             return Some("relationship_status_transition".to_string());
         }
@@ -356,14 +408,15 @@ impl InMemoryIdentityMemoryStore {
                     relationship.escalation_policy.mode = value.as_str().map(|v| v.to_string());
                 }
                 "escalation_policy.fallback" => {
-                    relationship.escalation_policy.fallback =
-                        value.as_str().map(|v| v.to_string());
+                    relationship.escalation_policy.fallback = value.as_str().map(|v| v.to_string());
                 }
                 "autonomy_scope.allow" => {
-                    relationship.autonomy_scope.allow = parse_string_array(value, "autonomy_scope.allow")?;
+                    relationship.autonomy_scope.allow =
+                        parse_string_array(value, "autonomy_scope.allow")?;
                 }
                 "autonomy_scope.deny" => {
-                    relationship.autonomy_scope.deny = parse_string_array(value, "autonomy_scope.deny")?;
+                    relationship.autonomy_scope.deny =
+                        parse_string_array(value, "autonomy_scope.deny")?;
                 }
                 "autonomy_scope.approval_required" => {
                     relationship.autonomy_scope.approval_required =
@@ -381,44 +434,55 @@ impl InMemoryIdentityMemoryStore {
                         value.as_str().map(|v| v.to_string());
                 }
                 "relationship_kind" => {
-                    relationship.relationship_kind = RelationshipKind::parse(
-                        value.as_str().ok_or_else(|| {
+                    relationship.relationship_kind =
+                        RelationshipKind::parse(value.as_str().ok_or_else(|| {
                             StasisError::PortFailure(
                                 "relationship_kind must be a string".to_string(),
                             )
-                        })?,
-                    );
+                        })?);
                 }
                 "policy_tags" => {
                     relationship.policy_tags = parse_string_array(value, "policy_tags")?;
                 }
                 "source_entity_ref.entity_type" => {
-                    relationship.source_entity_ref.entity_type = value.as_str().ok_or_else(|| {
-                        StasisError::PortFailure(
-                            "source_entity_ref.entity_type must be a string".to_string(),
-                        )
-                    })?.to_string();
+                    relationship.source_entity_ref.entity_type = value
+                        .as_str()
+                        .ok_or_else(|| {
+                            StasisError::PortFailure(
+                                "source_entity_ref.entity_type must be a string".to_string(),
+                            )
+                        })?
+                        .to_string();
                 }
                 "source_entity_ref.entity_id" => {
-                    relationship.source_entity_ref.entity_id = value.as_str().ok_or_else(|| {
-                        StasisError::PortFailure(
-                            "source_entity_ref.entity_id must be a string".to_string(),
-                        )
-                    })?.to_string();
+                    relationship.source_entity_ref.entity_id = value
+                        .as_str()
+                        .ok_or_else(|| {
+                            StasisError::PortFailure(
+                                "source_entity_ref.entity_id must be a string".to_string(),
+                            )
+                        })?
+                        .to_string();
                 }
                 "target_entity_ref.entity_type" => {
-                    relationship.target_entity_ref.entity_type = value.as_str().ok_or_else(|| {
-                        StasisError::PortFailure(
-                            "target_entity_ref.entity_type must be a string".to_string(),
-                        )
-                    })?.to_string();
+                    relationship.target_entity_ref.entity_type = value
+                        .as_str()
+                        .ok_or_else(|| {
+                            StasisError::PortFailure(
+                                "target_entity_ref.entity_type must be a string".to_string(),
+                            )
+                        })?
+                        .to_string();
                 }
                 "target_entity_ref.entity_id" => {
-                    relationship.target_entity_ref.entity_id = value.as_str().ok_or_else(|| {
-                        StasisError::PortFailure(
-                            "target_entity_ref.entity_id must be a string".to_string(),
-                        )
-                    })?.to_string();
+                    relationship.target_entity_ref.entity_id = value
+                        .as_str()
+                        .ok_or_else(|| {
+                            StasisError::PortFailure(
+                                "target_entity_ref.entity_id must be a string".to_string(),
+                            )
+                        })?
+                        .to_string();
                 }
                 other => {
                     return Err(StasisError::PortFailure(format!(
@@ -428,10 +492,10 @@ impl InMemoryIdentityMemoryStore {
             }
         }
 
-        relationship.updated_at = Utc::now();
+        relationship.updated_at = self.now();
         relationship.version += 1;
         relationship.last_transition_reason = Some("patch_applied".to_string());
-        relationship.transition_receipt_id = Some(next_id("rcpt"));
+        relationship.transition_receipt_id = Some(self.next_id("rcpt"));
 
         if previous_status != next_status {
             relationship.last_transition_reason = Some("status_transition".to_string());
@@ -443,9 +507,9 @@ impl InMemoryIdentityMemoryStore {
 }
 
 fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>> {
-    let items = value.as_array().ok_or_else(|| {
-        StasisError::PortFailure(format!("{field} must be an array of strings"))
-    })?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| StasisError::PortFailure(format!("{field} must be an array of strings")))?;
 
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -540,7 +604,8 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
         let (graph_depth_used, flattened_claims) = compute_graph_depth_with_cap(
             &relationships,
             DEFAULT_GRAPH_MAX_DEPTH,
-            || next_id("claim"),
+            self.now(),
+            || self.next_id("claim"),
         );
 
         let contact_ids = collect_contact_ids(&relationships);
@@ -572,13 +637,13 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
             .write()
             .map_err(|_| StasisError::PortFailure("proposal store lock poisoned".to_string()))?;
 
-        let now = Utc::now();
+        let now = self.now();
         let mut proposal_ids = Vec::with_capacity(split.len());
         let mut tiers = Vec::with_capacity(split.len());
         let mut requires_approval = false;
 
         for (tier, patch) in split {
-            let proposal_id = next_id("prop");
+            let proposal_id = self.next_id("prop");
             let record = EntityUpdateProposalRecord {
                 proposal_id: proposal_id.clone(),
                 entity_type: request.entity_type.clone(),
@@ -646,10 +711,10 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
         }
 
         if let Some(expires_at) = proposal.expires_at
-            && Utc::now() > expires_at
+            && self.now() > expires_at
         {
             proposal.state = ProposalState::Expired;
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = self.now();
             return Ok(CommitEntityUpdateResponse {
                 committed: false,
                 code: Some(CommitOutcomeCode::ExpiredProposal),
@@ -673,9 +738,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                     StasisError::PortFailure("relationship store lock poisoned".to_string())
                 })?;
                 let mut versions = self.relationship_versions.write().map_err(|_| {
-                    StasisError::PortFailure(
-                        "relationship version store lock poisoned".to_string(),
-                    )
+                    StasisError::PortFailure("relationship version store lock poisoned".to_string())
                 })?;
 
                 let Some(relationship) = relationships.get_mut(&proposal.entity_id) else {
@@ -689,7 +752,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
 
                 if relationship.version != request.expected_version {
                     proposal.state = ProposalState::Rejected;
-                    proposal.updated_at = Utc::now();
+                    proposal.updated_at = self.now();
                     return Ok(CommitEntityUpdateResponse {
                         committed: false,
                         code: Some(CommitOutcomeCode::StaleState),
@@ -703,23 +766,25 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                     });
                 }
 
-                let (from_status, to_status) =
-                    match self.apply_relationship_patch(relationship, &proposal.patch, &proposal.actor)
-                    {
-                        Ok(value) => value,
-                        Err(err) => {
-                            proposal.state = ProposalState::Rejected;
-                            proposal.updated_at = Utc::now();
-                            return Ok(CommitEntityUpdateResponse {
-                                committed: false,
-                                code: Some(CommitOutcomeCode::PolicyDenied),
-                                entity_type: Some(IdentityEntityType::RelationshipEntity),
-                                entity_id: Some(relationship.relationship_id.clone()),
-                                rationale: Some(err.to_string()),
-                                ..Default::default()
-                            });
-                        }
-                    };
+                let (from_status, to_status) = match self.apply_relationship_patch(
+                    relationship,
+                    &proposal.patch,
+                    &proposal.actor,
+                ) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        proposal.state = ProposalState::Rejected;
+                        proposal.updated_at = self.now();
+                        return Ok(CommitEntityUpdateResponse {
+                            committed: false,
+                            code: Some(CommitOutcomeCode::PolicyDenied),
+                            entity_type: Some(IdentityEntityType::RelationshipEntity),
+                            entity_id: Some(relationship.relationship_id.clone()),
+                            rationale: Some(err.to_string()),
+                            ..Default::default()
+                        });
+                    }
+                };
 
                 let new_version = relationship.version;
                 let relationship_id = relationship.relationship_id.clone();
@@ -732,7 +797,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
 
                 let mut transition_event_id = None;
                 if from_status != to_status {
-                    let event_id = next_id("rel_evt");
+                    let event_id = self.next_id("rel_evt");
                     let event = RelationshipTransitionEvent {
                         event_id: event_id.clone(),
                         relationship_id: relationship_id.clone(),
@@ -741,7 +806,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                         reason: proposal.reason.clone(),
                         actor: proposal.actor.clone(),
                         receipt_id: transition_receipt_id.clone(),
-                        occurred_at: Utc::now(),
+                        occurred_at: self.now(),
                         metadata: None,
                     };
                     let mut transitions = self.transitions.write().map_err(|_| {
@@ -753,7 +818,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
 
                 proposal.state = ProposalState::Committed;
                 proposal.approver = request.approver.clone();
-                proposal.updated_at = Utc::now();
+                proposal.updated_at = self.now();
 
                 let bridge_reason =
                     Self::material_bridge_reason(&proposal.patch, from_status, to_status);
@@ -765,6 +830,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                         reason,
                         from_status,
                         to_status,
+                        self.now(),
                     )
                 });
 
@@ -786,7 +852,9 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                 code: Some(CommitOutcomeCode::InvalidPatch),
                 entity_type: Some(proposal.entity_type.clone()),
                 entity_id: Some(proposal.entity_id.clone()),
-                rationale: Some("commit path for this entity type is not implemented yet".to_string()),
+                rationale: Some(
+                    "commit path for this entity type is not implemented yet".to_string(),
+                ),
                 ..Default::default()
             }),
         }
@@ -802,7 +870,8 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
             .map_err(|_| StasisError::PortFailure("proposal store lock poisoned".to_string()))?
             .values()
             .filter(|proposal| {
-                proposal.entity_type == request.entity_type && proposal.entity_id == request.entity_id
+                proposal.entity_type == request.entity_type
+                    && proposal.entity_id == request.entity_id
             })
             .take(request.limit.max(1))
             .cloned()
@@ -839,9 +908,7 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
                     StasisError::PortFailure("relationship store lock poisoned".to_string())
                 })?;
                 let versions = self.relationship_versions.read().map_err(|_| {
-                    StasisError::PortFailure(
-                        "relationship version store lock poisoned".to_string(),
-                    )
+                    StasisError::PortFailure("relationship version store lock poisoned".to_string())
                 })?;
 
                 let Some(version_map) = versions.get(&request.entity_id) else {
@@ -862,9 +929,9 @@ impl IdentityMemoryStore for InMemoryIdentityMemoryStore {
 
                 let mut restored = target.clone();
                 restored.version += 1;
-                restored.updated_at = Utc::now();
+                restored.updated_at = self.now();
                 restored.last_transition_reason = Some(format!("rollback: {}", request.reason));
-                restored.transition_receipt_id = Some(next_id("rcpt_rollback"));
+                restored.transition_receipt_id = Some(self.next_id("rcpt_rollback"));
 
                 relationships.insert(request.entity_id.clone(), restored.clone());
 
@@ -952,14 +1019,16 @@ mod tests {
         store
             .upsert_relationship(RelationshipEntity {
                 relationship_id: "rel-1".to_string(),
-                source_entity_ref: crate::ports::outbound::memory::identity_memory_models::EntityRef {
-                    entity_type: "PersonaEntity".to_string(),
-                    entity_id: "p1".to_string(),
-                },
-                target_entity_ref: crate::ports::outbound::memory::identity_memory_models::EntityRef {
-                    entity_type: "UserEntity".to_string(),
-                    entity_id: "u1".to_string(),
-                },
+                source_entity_ref:
+                    crate::ports::outbound::memory::identity_memory_models::EntityRef {
+                        entity_type: "PersonaEntity".to_string(),
+                        entity_id: "p1".to_string(),
+                    },
+                target_entity_ref:
+                    crate::ports::outbound::memory::identity_memory_models::EntityRef {
+                        entity_type: "UserEntity".to_string(),
+                        entity_id: "u1".to_string(),
+                    },
                 relationship_kind: RelationshipKind::AssistantUser,
                 status: RelationshipStatus::Active,
                 trust_level: 0.50,
@@ -1225,7 +1294,10 @@ mod tests {
                     policy_tags: vec![],
                     provenance: UpdateSource::UserDirect,
                     parent_relationship_id: None,
-                    governing_relationship_ids: governing.into_iter().map(|v| v.to_string()).collect(),
+                    governing_relationship_ids: governing
+                        .into_iter()
+                        .map(|v| v.to_string())
+                        .collect(),
                     derived_from_relationship_id: None,
                     last_transition_reason: None,
                     transition_receipt_id: None,
@@ -1475,9 +1547,7 @@ mod tests {
                 user_id: "u1".to_string(),
                 timezone: "UTC".to_string(),
                 language_variant: None,
-                preferences: [("theme".to_string(), json!("dark"))]
-                    .into_iter()
-                    .collect(),
+                preferences: [("theme".to_string(), json!("dark"))].into_iter().collect(),
                 status: "active".to_string(),
                 version: 1,
                 updated_at: Utc::now(),

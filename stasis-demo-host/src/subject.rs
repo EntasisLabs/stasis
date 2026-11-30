@@ -69,7 +69,10 @@ pub fn subject_from_headers(headers: &HeaderMap) -> Result<Subject, ApiError> {
 }
 
 pub fn utc_date_yyyy_mm_dd() -> String {
-    chrono::Utc::now().format("%Y-%m-%d").to_string()
+    // Demo mint date. The demo host is not on the job clock.
+    #[allow(clippy::disallowed_methods)]
+    let now = chrono::Utc::now();
+    now.format("%Y-%m-%d").to_string()
 }
 
 #[cfg(test)]

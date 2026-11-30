@@ -9,7 +9,10 @@ use serde::Serialize;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::cluster_node::{ClusterForwardCommand, ClusterForwardOutcome};
+use crate::infrastructure::runtime::monotonic_time::{MonoTime, tokio_mono};
 use crate::infrastructure::runtime::portable_time::Instant;
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::cluster_command_forwarder::ClusterCommandForwarder;
 use crate::ports::outbound::runtime::cluster_forward_outcome_store::ClusterForwardOutcomeStore;
 use crate::ports::outbound::runtime::runtime_metrics::RuntimeMetrics;
@@ -41,6 +44,8 @@ pub struct HttpClusterCommandForwarder {
     max_backoff_ms: u64,
     idempotency_ttl: Duration,
     dedupe_cache: Arc<RwLock<BTreeMap<String, DedupeEntry>>>,
+    mono: Arc<dyn MonoTime>,
+    clock: Arc<dyn Clock>,
 }
 
 impl HttpClusterCommandForwarder {
@@ -56,7 +61,19 @@ impl HttpClusterCommandForwarder {
             max_backoff_ms: 2_000,
             idempotency_ttl: Duration::from_secs(300),
             dedupe_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            mono: tokio_mono(),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    pub fn with_mono_time(mut self, mono: Arc<dyn MonoTime>) -> Self {
+        self.mono = mono;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn with_region_target(
@@ -131,7 +148,7 @@ impl HttpClusterCommandForwarder {
 
     fn load_dedupe_hit(&self, command: &ClusterForwardCommand) -> Option<bool> {
         let key = Self::dedupe_key(command)?;
-        let now = Instant::now();
+        let now = self.mono.now();
 
         let mut cache = self.dedupe_cache.write().ok()?;
         let entry = cache.get(&key).cloned()?;
@@ -157,7 +174,7 @@ impl HttpClusterCommandForwarder {
             key,
             DedupeEntry {
                 accepted,
-                observed_at: Instant::now(),
+                observed_at: self.mono.now(),
             },
         );
     }
@@ -181,7 +198,7 @@ impl HttpClusterCommandForwarder {
                 accepted,
                 attempts,
                 error,
-                completed_at: chrono::Utc::now(),
+                completed_at: self.clock.now(),
             })
             .await;
     }
@@ -199,7 +216,7 @@ struct ForwardCommandPayload<'a> {
 #[async_trait]
 impl ClusterCommandForwarder for HttpClusterCommandForwarder {
     async fn forward(&self, command: ClusterForwardCommand) -> Result<bool> {
-        let start = Instant::now();
+        let start = self.mono.now();
         if let Some(accepted) = self.load_dedupe_hit(&command) {
             if let Some(metrics) = &self.metrics {
                 metrics.incr_counter(CLUSTER_FORWARD_IDEMPOTENT_HITS_TOTAL, 1);
@@ -265,9 +282,7 @@ impl ClusterCommandForwarder for HttpClusterCommandForwarder {
                         }
                         let err_msg = format!(
                             "cluster forward failed after retries with status={} region={} command={}",
-                            status,
-                            command.target_region,
-                            command.command_name
+                            status, command.target_region, command.command_name
                         );
                         self.record_outcome(&command, false, attempt, Some(err_msg.clone()))
                             .await;
@@ -289,9 +304,7 @@ impl ClusterCommandForwarder for HttpClusterCommandForwarder {
                     }
                     let err_msg = format!(
                         "cluster forward rejected with status={} region={} command={}",
-                        status,
-                        command.target_region,
-                        command.command_name
+                        status, command.target_region, command.command_name
                     );
                     self.record_outcome(&command, false, attempt, Some(err_msg.clone()))
                         .await;
@@ -322,7 +335,7 @@ impl ClusterCommandForwarder for HttpClusterCommandForwarder {
             }
 
             let delay_ms = self.compute_backoff_millis(attempt);
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            self.mono.sleep(Duration::from_millis(delay_ms)).await;
         }
 
         Err(StasisError::PortFailure(

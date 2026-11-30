@@ -1,19 +1,24 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use surrealdb::{engine::any::Any, Surreal};
+use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
+
+use std::sync::Arc;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::delivery_endpoint::{
     DeliveryEndpoint, DeliveryProtocol, NewDeliveryEndpoint,
 };
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 
 #[derive(Clone)]
 pub struct SurrealDeliveryEndpointStore {
     db: Surreal<Any>,
     table: String,
+    clock: Arc<dyn Clock>,
 }
 
 impl SurrealDeliveryEndpointStore {
@@ -21,7 +26,13 @@ impl SurrealDeliveryEndpointStore {
         Self {
             db,
             table: "delivery_endpoint".to_string(),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn port_err(prefix: &str, err: impl std::fmt::Display) -> StasisError {
@@ -152,7 +163,7 @@ impl DeliveryEndpointStore for SurrealDeliveryEndpointStore {
     }
 
     async fn set_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<bool> {
-        let now = Utc::now();
+        let now = self.clock.now();
         let mut response = self
             .db
             .query(
@@ -178,7 +189,7 @@ impl DeliveryEndpointStore for SurrealDeliveryEndpointStore {
         if let Some(existing) = self.get(&endpoint.endpoint_id).await? {
             let mut record: DeliveryEndpointRecord = endpoint.into();
             record.created_at = existing.created_at;
-            record.updated_at = Utc::now();
+            record.updated_at = self.clock.now();
             self.db
                 .query("UPDATE type::record($table, $id) CONTENT $data")
                 .bind(("table", self.table.clone()))

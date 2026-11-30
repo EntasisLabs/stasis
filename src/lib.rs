@@ -5,6 +5,7 @@
 // `async_trait` marks the generated method `#[must_use]` and the boxed future
 // is already `#[must_use]`. Clippy reports that pair on every async trait method.
 #![allow(clippy::double_must_use)]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 #[cfg(all(target_arch = "wasm32", feature = "native"))]
 compile_error!(

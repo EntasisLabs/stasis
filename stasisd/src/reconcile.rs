@@ -1,10 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::Utc;
-use stasis::domain::runtime::delivery_endpoint::{
-    DeliveryProtocol, NewDeliveryEndpoint,
-};
+use chrono::{DateTime, Utc};
+use stasis::domain::runtime::delivery_endpoint::{DeliveryProtocol, NewDeliveryEndpoint};
 use stasis::domain::runtime::recurring::RecurringDefinition;
 use stasis::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 use stasis::sdk::runtime_sdk::RuntimeSdk;
@@ -54,10 +52,10 @@ pub async fn reconcile_with_endpoint_store(
         .iter()
         .map(|schedule| (schedule.id.clone(), schedule.on_remove.clone()))
         .collect();
-    let mut report =
-        reconcile_with_removal_policies(runtime, desired, &removal_policies).await?;
+    let mut report = reconcile_with_removal_policies(runtime, desired, &removal_policies).await?;
     if let Some(store) = endpoint_store {
-        let endpoint_report = reconcile_endpoints(store.as_ref(), desired).await?;
+        let endpoint_report =
+            reconcile_endpoints(store.as_ref(), desired, runtime.clock().now()).await?;
         report.endpoint_created = endpoint_report.endpoint_created;
         report.endpoint_updated = endpoint_report.endpoint_updated;
         report.endpoint_disabled = endpoint_report.endpoint_disabled;
@@ -70,6 +68,7 @@ pub async fn reconcile_with_endpoint_store(
 pub async fn reconcile_endpoints(
     store: &dyn DeliveryEndpointStore,
     desired: &DesiredState,
+    now: DateTime<Utc>,
 ) -> Result<ReconcileReport, StasisdError> {
     let existing = store
         .list()
@@ -87,7 +86,6 @@ pub async fn reconcile_endpoints(
         .collect();
 
     let mut report = ReconcileReport::default();
-    let now = Utc::now();
 
     for endpoint in &desired.endpoints {
         let runtime_id = managed_endpoint_id(&endpoint.id);
@@ -219,7 +217,7 @@ pub async fn reconcile_with_removal_policies(
         .collect();
 
     let mut report = ReconcileReport::default();
-    let now = Utc::now();
+    let now = runtime.clock().now();
 
     for schedule in &desired.schedules {
         let runtime_id = managed_recurring_id(&schedule.id);
@@ -441,18 +439,12 @@ mod tests {
     #[tokio::test]
     async fn unchanged_when_definition_matches() {
         let runtime = RuntimeSdk::in_memory().await.unwrap();
-        reconcile(
-            &runtime,
-            &desired(vec![schedule("s", "0 0 * * * * *")]),
-        )
-        .await
-        .unwrap();
-        let report = reconcile(
-            &runtime,
-            &desired(vec![schedule("s", "0 0 * * * * *")]),
-        )
-        .await
-        .unwrap();
+        reconcile(&runtime, &desired(vec![schedule("s", "0 0 * * * * *")]))
+            .await
+            .unwrap();
+        let report = reconcile(&runtime, &desired(vec![schedule("s", "0 0 * * * * *")]))
+            .await
+            .unwrap();
         assert_eq!(report.unchanged, vec!["stasisd:s".to_string()]);
         assert!(report.updated.is_empty());
     }
@@ -460,12 +452,9 @@ mod tests {
     #[tokio::test]
     async fn orphan_policy_leaves_definition_enabled() {
         let runtime = RuntimeSdk::in_memory().await.unwrap();
-        reconcile(
-            &runtime,
-            &desired(vec![schedule("keep", "0 0 * * * * *")]),
-        )
-        .await
-        .unwrap();
+        reconcile(&runtime, &desired(vec![schedule("keep", "0 0 * * * * *")]))
+            .await
+            .unwrap();
 
         let mut policies = HashMap::new();
         policies.insert("keep".into(), OnRemovePolicy::Orphan);
@@ -496,12 +485,9 @@ mod tests {
     #[tokio::test]
     async fn drained_definition_does_not_materialize() {
         let runtime = RuntimeSdk::in_memory().await.unwrap();
-        reconcile(
-            &runtime,
-            &desired(vec![schedule("due", "0/1 * * * * * *")]),
-        )
-        .await
-        .unwrap();
+        reconcile(&runtime, &desired(vec![schedule("due", "0/1 * * * * * *")]))
+            .await
+            .unwrap();
 
         let mut defs = runtime.list_recurring().await.unwrap();
         let mut def = defs.remove(0);

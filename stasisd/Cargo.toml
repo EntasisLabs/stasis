@@ -11,6 +11,9 @@ publish = false
 name = "stasisd"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 stasis-rs = { path = "..", features = ["native"] }
 serde = { version = "1", features = ["derive"] }

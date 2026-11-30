@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::application::orchestration::runtime_job_payloads::{
@@ -54,9 +53,32 @@ impl JobHandler for MemoryRecallJobHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
-        let recall_started = Utc::now();
+        self.execute_at(
+            job,
+            crate::infrastructure::runtime::system_clock::SystemClock::shared(),
+        )
+        .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        job: &Job,
+        ctx: crate::application::runtime::job_context::JobContext,
+    ) -> Result<JobExecutionOutcome> {
+        self.execute_at(job, ctx.clock()).await
+    }
+}
+
+impl MemoryRecallJobHandler {
+    async fn execute_at(
+        &self,
+        job: &Job,
+        clock: &dyn crate::ports::outbound::runtime::clock::Clock,
+    ) -> Result<JobExecutionOutcome> {
+        let recall_started = clock.now();
         let elapsed_ms = || {
-            Utc::now()
+            clock
+                .now()
                 .signed_duration_since(recall_started)
                 .num_milliseconds()
                 .max(0) as u64

@@ -219,6 +219,28 @@ impl JobHandler for ConcurrentPatternJobHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
+        self.execute_at(
+            job,
+            crate::infrastructure::runtime::system_clock::SystemClock::shared(),
+        )
+        .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        job: &Job,
+        ctx: crate::application::runtime::job_context::JobContext,
+    ) -> Result<JobExecutionOutcome> {
+        self.execute_at(job, ctx.clock()).await
+    }
+}
+
+impl ConcurrentPatternJobHandler {
+    async fn execute_at(
+        &self,
+        job: &Job,
+        clock: &dyn crate::ports::outbound::runtime::clock::Clock,
+    ) -> Result<JobExecutionOutcome> {
         let payload = match Self::parse_payload(&job.payload_ref) {
             Ok(payload) => payload,
             Err(message) => return Ok(Self::build_failure(message)),
@@ -239,7 +261,7 @@ impl JobHandler for ConcurrentPatternJobHandler {
         let pattern_tool_call_mode = tool_call_mode;
         let pattern_memory_policy = memory_policy;
 
-        let now = Utc::now();
+        let now = clock.now();
         let thread_id = thread_id.unwrap_or_else(|| job.correlation_id.clone());
         self.ensure_thread(&thread_id, None, Some("concurrent".to_string()), now)
             .await;
@@ -358,7 +380,7 @@ impl JobHandler for ConcurrentPatternJobHandler {
         let mut branch_thread_ids = Vec::new();
         for branch in &response.branches {
             let branch_thread_id = format!("{}::branch::{}", thread_id, branch.branch_id);
-            let branch_now = Utc::now();
+            let branch_now = clock.now();
             self.ensure_thread(
                 &branch_thread_id,
                 Some(thread_id.clone()),
@@ -381,7 +403,7 @@ impl JobHandler for ConcurrentPatternJobHandler {
             parent_thread_id: thread_id.clone(),
             branch_thread_ids: branch_thread_ids.clone(),
             merge_strategy: response.merge_strategy.clone(),
-            merged_at: Utc::now(),
+            merged_at: clock.now(),
         };
         let merge_payload_ref =
             serde_json::to_string(&merge_metadata).unwrap_or_else(|_| response.final_text.clone());
@@ -391,7 +413,7 @@ impl JobHandler for ConcurrentPatternJobHandler {
             &thread_id,
             "orchestration.concurrent.completed",
             merge_payload_ref,
-            Utc::now(),
+            clock.now(),
         )
         .await;
 

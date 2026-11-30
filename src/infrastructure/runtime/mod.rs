@@ -2,23 +2,29 @@ pub mod atomic_id_generator;
 pub mod composite_control_plane_store;
 pub mod endpoint_routing_event_publisher;
 pub mod endpoint_routing_policy;
-#[cfg(all(feature = "grapheme", feature = "grapheme-host", not(target_arch = "wasm32")))]
-pub mod grapheme_sdk_workflow_engine;
-#[cfg(all(feature = "grapheme", feature = "grapheme-host", not(target_arch = "wasm32")))]
-pub mod grapheme_sdk_workflow_reflection;
 #[cfg(feature = "grapheme")]
 pub mod grapheme_run_tool;
 #[cfg(all(
-	feature = "grapheme",
-	any(target_arch = "wasm32", not(feature = "grapheme-host"))
+    feature = "grapheme",
+    feature = "grapheme-host",
+    not(target_arch = "wasm32")
+))]
+pub mod grapheme_sdk_workflow_engine;
+#[cfg(all(
+    feature = "grapheme",
+    feature = "grapheme-host",
+    not(target_arch = "wasm32")
+))]
+pub mod grapheme_sdk_workflow_reflection;
+#[cfg(all(
+    feature = "grapheme",
+    any(target_arch = "wasm32", not(feature = "grapheme-host"))
 ))]
 pub mod grapheme_wasm_workflow_engine;
 #[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
 pub mod http_cluster_command_forwarder;
 #[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
 pub mod http_webhook_event_publisher;
-#[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
-mod wasm_http;
 #[cfg(feature = "llm-genai")]
 pub mod in_memory_ai_chat_response_cache;
 pub mod in_memory_blob_transfer;
@@ -37,10 +43,12 @@ pub mod in_memory_resource_lease_store;
 pub mod in_memory_runtime_metrics;
 pub mod in_memory_thread_store;
 pub mod in_memory_workflow_definition_store;
+pub mod instance_seq;
 #[cfg(feature = "transport-kafka")]
 pub mod kafka_rskafka_transport_publisher;
 #[cfg(feature = "transport-kafka-wasm")]
 pub mod kafka_wasm_transport_publisher;
+pub mod monotonic_time;
 pub mod noop_cluster_command_forwarder;
 pub mod noop_cluster_control_event_sink;
 pub mod noop_runtime_metrics;
@@ -79,3 +87,5 @@ pub mod system_clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tcp_socket_transport_publisher;
 pub mod tokio_channel_event_publisher;
+#[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+mod wasm_http;

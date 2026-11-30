@@ -3,6 +3,9 @@ use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
+
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::federation::{FederatedSignalEnvelope, FederatedTerminalResult};
 use crate::domain::runtime::federation::{
@@ -27,15 +30,31 @@ pub struct FederatedInbox {
 }
 
 /// In-process federation bus connecting independent runtime inboxes without a shared DB.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct InMemoryFederatedBus {
     inboxes: Arc<RwLock<HashMap<String, FederatedInbox>>>,
     verification_keys: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Default for InMemoryFederatedBus {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InMemoryFederatedBus {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inboxes: Arc::new(RwLock::new(HashMap::new())),
+            verification_keys: Arc::new(RwLock::new(HashMap::new())),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn ensure_runtime(&self, runtime_id: impl Into<String>) -> Result<()> {
@@ -68,7 +87,7 @@ impl InMemoryFederatedBus {
 
     fn verify_remote_job(&self, envelope: &RemoteJobEnvelope) -> Result<()> {
         envelope
-            .validate_for_acceptance(chrono::Utc::now())
+            .validate_for_acceptance(self.clock.now())
             .map_err(StasisError::PortFailure)?;
         let key = self.verification_key(&envelope.signature)?;
         verify_remote_job_envelope(envelope, &key).map_err(StasisError::PortFailure)

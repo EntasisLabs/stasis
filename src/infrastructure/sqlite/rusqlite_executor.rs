@@ -5,7 +5,6 @@
 //! `BEGIN IMMEDIATE` so the mutex is not locked twice.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, Row, TransactionBehavior, params_from_iter, types::ValueRef};
@@ -14,8 +13,6 @@ use crate::domain::errors::Result;
 
 use super::codec::sql_err;
 use super::executor::{SqlExecutor, SqlRow, SqlValue};
-
-static NEXT_EXECUTOR_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
 struct TxEnter {
@@ -54,10 +51,11 @@ impl RusqliteExecutor {
 
     /// Share a connection that [`SqliteSession`](super::session::SqliteSession) already owns.
     pub fn from_shared(conn: Arc<Mutex<Connection>>) -> Self {
-        Self {
-            id: NEXT_EXECUTOR_ID.fetch_add(1, Ordering::Relaxed),
-            conn,
-        }
+        // The id distinguishes which executor owns the thread-local transaction.
+        // The allocation address is unique per connection and stable for the Arc,
+        // so two executors sharing a connection share the open transaction.
+        let id = Arc::as_ptr(&conn) as usize as u64;
+        Self { id, conn }
     }
 
     fn with_conn<T>(&self, body: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

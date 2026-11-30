@@ -9,6 +9,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
+
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -39,18 +42,62 @@ model_stability, model_friction, model_logic, model_autonomy, model_psi, \
 comp_stability, comp_friction, comp_logic, comp_autonomy, comp_psi";
 
 #[derive(Clone)]
+struct LocusIds {
+    clock: Arc<dyn Clock>,
+    seq: Arc<AtomicU64>,
+}
+
+impl LocusIds {
+    fn system() -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            seq: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            seq: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn next(&self) -> String {
+        format!(
+            "{:x}{:x}",
+            self.clock.now().timestamp_millis(),
+            self.seq.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    fn now_millis(&self) -> i64 {
+        self.clock.now().timestamp_millis()
+    }
+}
+
+#[derive(Clone)]
 pub struct ExecutorLocusNodeStore {
     executor: Arc<dyn SqlExecutor>,
+    ids: LocusIds,
 }
 
 #[derive(Clone)]
 pub struct ExecutorSemanticIndexStore {
     executor: Arc<dyn SqlExecutor>,
+    ids: LocusIds,
 }
 
 impl ExecutorLocusNodeStore {
     pub fn new(executor: Arc<dyn SqlExecutor>) -> Self {
-        Self { executor }
+        Self {
+            executor,
+            ids: LocusIds::system(),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.ids = LocusIds::with_clock(clock);
+        self
     }
 
     pub fn initialize(&self) -> Result<()> {
@@ -96,7 +143,15 @@ impl ExecutorLocusNodeStore {
 
 impl ExecutorSemanticIndexStore {
     pub fn new(executor: Arc<dyn SqlExecutor>) -> Self {
-        Self { executor }
+        Self {
+            executor,
+            ids: LocusIds::system(),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.ids = LocusIds::with_clock(clock);
+        self
     }
 
     pub fn initialize(&self) -> Result<()> {
@@ -139,13 +194,8 @@ fn in_tx<T>(executor: &dyn SqlExecutor, mut body: impl FnMut() -> Result<T>) -> 
     .map_err(|err| anyhow!("{err}"))
 }
 
-fn new_id() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "{:x}{:x}",
-        Utc::now().timestamp_millis(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+fn new_id(ids: &LocusIds) -> String {
+    ids.next()
 }
 
 fn sql_f32(value: f32) -> SqlValue {
@@ -184,7 +234,7 @@ fn optional_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Resul
 }
 
 fn from_millis(value: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(value).unwrap_or_else(Utc::now)
+    DateTime::from_timestamp_millis(value).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 fn is_unique(err: &anyhow::Error) -> bool {
@@ -205,7 +255,7 @@ impl NodeStore for ExecutorLocusNodeStore {
     }
 
     async fn upsert_node_async(&self, node: SttpNode) -> Result<NodeUpsertResult> {
-        upsert_node(self.executor.as_ref(), node)
+        upsert_node(self.executor.as_ref(), &self.ids, node)
     }
 
     async fn get_by_resonance_async(
@@ -358,7 +408,7 @@ impl NodeStore for ExecutorLocusNodeStore {
                 id, tenant_id, session_id, stability, friction, logic, autonomy, psi, trigger, created_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             &[
-                SqlValue::text(new_id()),
+                SqlValue::text(self.ids.next()),
                 SqlValue::text(tenant_id),
                 SqlValue::text(session_id),
                 sql_f32(avec.stability),
@@ -367,7 +417,7 @@ impl NodeStore for ExecutorLocusNodeStore {
                 sql_f32(avec.autonomy),
                 sql_f32(avec.psi()),
                 SqlValue::text(trigger),
-                SqlValue::from(Utc::now().timestamp_millis()),
+                SqlValue::from(self.ids.now_millis()),
             ],
         )?;
         Ok(())
@@ -457,7 +507,7 @@ impl NodeStore for ExecutorLocusNodeStore {
                 metadata = excluded.metadata,
                 updated_at_ms = excluded.updated_at_ms",
             &[
-                SqlValue::text(new_id()),
+                SqlValue::text(self.ids.next()),
                 SqlValue::text(tenant_id),
                 SqlValue::text(&checkpoint.session_id),
                 SqlValue::text(&checkpoint.connector_id),
@@ -520,7 +570,7 @@ impl SemanticIndexStore for ExecutorSemanticIndexStore {
         let embeddings = embeddings.cloned();
         let executor = self.executor.clone();
         in_tx(executor.as_ref(), || {
-            let now = Utc::now().timestamp_millis();
+            let now = self.ids.now_millis();
             let existing = rows(
                 executor.as_ref(),
                 "SELECT tag, embedding, embedding_model, embedding_dimensions, embedded_at_ms \
@@ -868,7 +918,11 @@ fn resonance(
     load_nodes(executor, &sql, &params)
 }
 
-fn upsert_node(executor: &dyn SqlExecutor, mut candidate: SttpNode) -> Result<NodeUpsertResult> {
+fn upsert_node(
+    executor: &dyn SqlExecutor,
+    ids: &LocusIds,
+    mut candidate: SttpNode,
+) -> Result<NodeUpsertResult> {
     let compression = resolved_compression(&candidate);
     let sync_key = if candidate.sync_key.trim().is_empty() {
         candidate.canonical_sync_key()
@@ -898,7 +952,7 @@ fn upsert_node(executor: &dyn SqlExecutor, mut candidate: SttpNode) -> Result<No
                 updated_at,
             });
         }
-        let node_id = new_id();
+        let node_id = new_id(ids);
         match insert_node(executor, &node_id, &tenant_id, &candidate, compression) {
             Ok(()) => Ok(NodeUpsertResult {
                 node_id,

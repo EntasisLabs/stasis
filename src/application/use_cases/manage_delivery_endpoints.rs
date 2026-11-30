@@ -1,11 +1,12 @@
-use chrono::Utc;
-
 use crate::application::dto::{
     RegisterDeliveryEndpointRequest, RegisterDeliveryEndpointResponse,
     SetDeliveryEndpointEnabledRequest,
 };
+use std::sync::Arc;
+
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::delivery_endpoint::{DeliveryEndpoint, NewDeliveryEndpoint};
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 
 #[derive(Clone)]
@@ -14,6 +15,7 @@ where
     S: DeliveryEndpointStore,
 {
     store: S,
+    clock: Arc<dyn Clock>,
 }
 
 impl<S> RegisterDeliveryEndpoint<S>
@@ -21,7 +23,15 @@ where
     S: DeliveryEndpointStore,
 {
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            clock: crate::application::runtime::runtime_factory::RuntimeFactory::default_clock(),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub async fn execute(
@@ -52,7 +62,7 @@ where
                 protocol: request.protocol,
                 target: request.target,
                 metadata: request.metadata,
-                created_at: Utc::now(),
+                created_at: self.clock.now(),
             })
             .await?;
 

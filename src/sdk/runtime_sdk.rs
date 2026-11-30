@@ -1,5 +1,3 @@
-use chrono::Utc;
-
 use crate::application::runtime::in_memory_runtime::JobHandler;
 use crate::application::runtime::job_continuation::ContinuationBuilder;
 use crate::application::runtime::job_lifecycle::StaleRecoverReport;
@@ -128,7 +126,6 @@ impl RuntimeSdk {
         Self::from_builder(StasisRuntimeBuilder::new(backend)).await
     }
 
-
     /// Builds an in-memory SQLite runtime facade with default wiring.
     #[cfg(feature = "sqlite")]
     pub async fn sqlite_memory() -> Result<Self> {
@@ -161,6 +158,11 @@ impl RuntimeSdk {
     /// Returns a shared reference to the underlying runtime composition.
     pub fn runtime(&self) -> &RuntimeComposition {
         &self.runtime
+    }
+
+    /// Clock the runtime was built with. `process_once` and `publish_pending_events` read it.
+    pub fn clock(&self) -> std::sync::Arc<dyn crate::ports::outbound::runtime::clock::Clock> {
+        self.runtime.clock()
     }
 
     /// Consumes this facade and returns the owned runtime composition.
@@ -517,7 +519,7 @@ impl RuntimeSdk {
         worker_id: &str,
         worker: &WorkerCapabilities,
     ) -> Result<Option<String>> {
-        let now = Utc::now();
+        let now = self.clock().now();
         match &self.runtime {
             RuntimeComposition::InMemory(rt) => {
                 rt.process_once_with_capabilities(queue, worker_id, now, worker)
@@ -538,7 +540,7 @@ impl RuntimeSdk {
 
     /// Publishes pending outbox events up to `limit`.
     pub async fn publish_pending_events(&self, limit: usize) -> Result<usize> {
-        let now = Utc::now();
+        let now = self.clock().now();
         match &self.runtime {
             RuntimeComposition::InMemory(rt) => rt.publish_pending_events(limit, now).await,
             #[cfg(feature = "surreal")]

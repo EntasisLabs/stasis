@@ -23,6 +23,7 @@ impl SlidingWindowLimiter {
 
     /// Returns `Err` if `key` has already used `limit` slots in the window.
     pub fn try_acquire(&self, key: &str) -> Result<(), ApiError> {
+        #[allow(clippy::disallowed_methods)] // demo proxy token bucket, not the job clock
         let now = Instant::now();
         let cutoff = now.checked_sub(self.window).unwrap_or(now);
         let mut hits = self.hits.entry(key.to_string()).or_default();

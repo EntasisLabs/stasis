@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use stasis::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 use stasis::sdk::runtime_sdk::RuntimeSdk;
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{MissedTickBehavior, interval};
 
 use crate::config::load_desired_state;
 use crate::error::StasisdError;
-use crate::health::{serve_health_endpoints, HealthState};
-use crate::reconcile::{reconcile_with_endpoint_store, ReconcileReport};
-use crate::tick::{tick_once, TickOptions, TickReport};
+use crate::health::{HealthState, serve_health_endpoints};
+use crate::reconcile::{ReconcileReport, reconcile_with_endpoint_store};
+use crate::tick::{TickOptions, TickReport, tick_once};
 use crate::watch::ConfigWatcher;
 
 #[derive(Clone)]
@@ -37,7 +37,10 @@ pub struct HostReport {
     pub last_reconcile: Option<ReconcileReport>,
 }
 
-pub async fn run_host(runtime: &RuntimeSdk, options: HostOptions) -> Result<HostReport, StasisdError> {
+pub async fn run_host(
+    runtime: &RuntimeSdk,
+    options: HostOptions,
+) -> Result<HostReport, StasisdError> {
     let health = HealthState::new();
     if let Some(addr) = options.healthz_addr {
         let health = health.clone();
@@ -76,6 +79,8 @@ pub async fn run_host(runtime: &RuntimeSdk, options: HostOptions) -> Result<Host
     tick_timer.tick().await;
     reconcile_timer.tick().await;
 
+    // Process lifetime for `--run-for`. Not the job clock: the host loop is
+    // wall time, and a simulation drives `RuntimeSdk` step functions instead.
     let deadline = options.run_for.map(|d| tokio::time::Instant::now() + d);
 
     #[cfg(unix)]
@@ -257,9 +262,7 @@ payload = { user_prompt = "review open work" }
         assert_eq!(report.ticks, 1);
         assert_eq!(report.reconciles, 1);
         let defs = runtime.list_recurring().await.unwrap();
-        assert!(defs
-            .iter()
-            .any(|d| d.id == managed_recurring_id("nightly")));
+        assert!(defs.iter().any(|d| d.id == managed_recurring_id("nightly")));
 
         fs::remove_file(&file).unwrap();
         let drained = reconcile_from_path(&runtime, &dir, true, None)

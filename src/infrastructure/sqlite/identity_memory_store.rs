@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -42,11 +45,20 @@ struct RelationshipVersionDoc {
 #[derive(Clone)]
 pub struct SqliteIdentityMemoryStore {
     executor: Arc<dyn SqlExecutor>,
+    clock: Arc<dyn Clock>,
 }
 
 impl SqliteIdentityMemoryStore {
     pub fn new(executor: Arc<dyn SqlExecutor>) -> Self {
-        Self { executor }
+        Self {
+            executor,
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Native helper. The session and this store share one connection.
@@ -78,8 +90,8 @@ impl SqliteIdentityMemoryStore {
         }
     }
 
-    fn now_id(prefix: &str) -> String {
-        format!("{prefix}_{}", Utc::now().timestamp_micros())
+    fn now_id(&self, prefix: &str) -> String {
+        format!("{prefix}_{}", self.clock.now().timestamp_micros())
     }
 
     fn classify_field_path(path: &str) -> UpdateTier {
@@ -283,7 +295,7 @@ impl SqliteIdentityMemoryStore {
         let doc = RelationshipVersionDoc {
             version: relationship.version,
             snapshot: relationship.clone(),
-            created_at: Utc::now(),
+            created_at: self.clock.now(),
         };
         self.exec(
             "INSERT INTO identity_relationship_version (version_id, relationship_id, payload)
@@ -490,10 +502,10 @@ impl SqliteIdentityMemoryStore {
             }
         }
 
-        relationship.updated_at = Utc::now();
+        relationship.updated_at = self.clock.now();
         relationship.version += 1;
         relationship.last_transition_reason = Some("patch_applied".to_string());
-        relationship.transition_receipt_id = Some(Self::now_id("rcpt"));
+        relationship.transition_receipt_id = Some(self.now_id("rcpt"));
 
         if previous_status != next_status {
             relationship.last_transition_reason = Some("status_transition".to_string());
@@ -735,10 +747,12 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
             }
         }
 
-        let (graph_depth_used, flattened_claims) =
-            compute_graph_depth_with_cap(&relationships, DEFAULT_GRAPH_MAX_DEPTH, || {
-                Self::now_id("claim")
-            });
+        let (graph_depth_used, flattened_claims) = compute_graph_depth_with_cap(
+            &relationships,
+            DEFAULT_GRAPH_MAX_DEPTH,
+            self.clock.now(),
+            || self.now_id("claim"),
+        );
 
         let contact_ids = collect_contact_ids(&relationships);
         let mut resolved_contacts = Vec::with_capacity(contact_ids.len());
@@ -771,13 +785,13 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
         let split = Self::split_patch_by_tier(&request.patch)?;
         let split_patch = split.len() > 1;
 
-        let now = Utc::now();
+        let now = self.clock.now();
         let mut proposal_ids = Vec::with_capacity(split.len());
         let mut tiers = Vec::with_capacity(split.len());
         let mut requires_approval = false;
 
         for (tier, patch) in split {
-            let proposal_id = Self::now_id("prop");
+            let proposal_id = self.now_id("prop");
             let record = EntityUpdateProposalRecord {
                 proposal_id: proposal_id.clone(),
                 entity_type: request.entity_type.clone(),
@@ -839,10 +853,10 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
         }
 
         if let Some(expires_at) = proposal.expires_at
-            && Utc::now() > expires_at
+            && self.clock.now() > expires_at
         {
             proposal.state = ProposalState::Expired;
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = self.clock.now();
             self.save_proposal(&proposal)?;
             return Ok(CommitEntityUpdateResponse {
                 committed: false,
@@ -874,7 +888,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
 
                 if relationship.version != request.expected_version {
                     proposal.state = ProposalState::Rejected;
-                    proposal.updated_at = Utc::now();
+                    proposal.updated_at = self.clock.now();
                     self.save_proposal(&proposal)?;
                     return Ok(CommitEntityUpdateResponse {
                         committed: false,
@@ -894,7 +908,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
                         Ok(value) => value,
                         Err(err) => {
                             proposal.state = ProposalState::Rejected;
-                            proposal.updated_at = Utc::now();
+                            proposal.updated_at = self.clock.now();
                             self.save_proposal(&proposal)?;
                             return Ok(CommitEntityUpdateResponse {
                                 committed: false,
@@ -915,7 +929,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
 
                 let mut transition_event_id = None;
                 if from_status != to_status {
-                    let event_id = Self::now_id("rel_evt");
+                    let event_id = self.now_id("rel_evt");
                     let event = RelationshipTransitionEvent {
                         event_id: event_id.clone(),
                         relationship_id: relationship_id.clone(),
@@ -924,7 +938,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
                         reason: proposal.reason.clone(),
                         actor: proposal.actor.clone(),
                         receipt_id: receipt_id.clone(),
-                        occurred_at: Utc::now(),
+                        occurred_at: self.clock.now(),
                         metadata: None,
                     };
                     self.save_transition(&event)?;
@@ -933,7 +947,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
 
                 proposal.state = ProposalState::Committed;
                 proposal.approver = request.approver.clone();
-                proposal.updated_at = Utc::now();
+                proposal.updated_at = self.clock.now();
 
                 let bridge_reason =
                     Self::material_bridge_reason(&proposal.patch, from_status, to_status);
@@ -945,6 +959,7 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
                         reason,
                         from_status,
                         to_status,
+                        self.clock.now(),
                     )
                 });
                 self.save_proposal(&proposal)?;
@@ -1038,9 +1053,9 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
 
                 let mut restored = doc.snapshot;
                 restored.version += 1;
-                restored.updated_at = Utc::now();
+                restored.updated_at = self.clock.now();
                 restored.last_transition_reason = Some(format!("rollback: {}", request.reason));
-                restored.transition_receipt_id = Some(Self::now_id("rcpt_rollback"));
+                restored.transition_receipt_id = Some(self.now_id("rcpt_rollback"));
                 self.save_relationship_row(&restored)?;
                 self.save_relationship_version(&restored)?;
 
@@ -1062,7 +1077,8 @@ impl IdentityMemoryStore for SqliteIdentityMemoryStore {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-    use chrono::{Duration, Utc};
+    use crate::infrastructure::runtime::system_clock::SystemClock;
+    use chrono::Duration;
     use serde_json::json;
 
     use super::SqliteIdentityMemoryStore;
@@ -1096,8 +1112,8 @@ mod tests {
             strength_score: 0.8,
             recency_score: 0.8,
             version: 1,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: SystemClock.now(),
+            updated_at: SystemClock.now(),
             provenance: UpdateSource::UserDirect,
             ..Default::default()
         }
@@ -1112,7 +1128,7 @@ mod tests {
                 display_name: "Medousa".to_string(),
                 status: "active".to_string(),
                 version: 1,
-                updated_at: Utc::now(),
+                updated_at: SystemClock.now(),
             })
             .unwrap();
         store
@@ -1121,7 +1137,7 @@ mod tests {
                 timezone: "UTC".to_string(),
                 status: "active".to_string(),
                 version: 1,
-                updated_at: Utc::now(),
+                updated_at: SystemClock.now(),
                 ..Default::default()
             })
             .unwrap();
@@ -1258,7 +1274,7 @@ mod tests {
                 reason: "old".to_string(),
                 actor: "model".to_string(),
                 receipt_id: None,
-                expires_at: Some(Utc::now() - Duration::seconds(5)),
+                expires_at: Some(SystemClock.now() - Duration::seconds(5)),
             })
             .await
             .unwrap();

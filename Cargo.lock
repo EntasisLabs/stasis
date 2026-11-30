@@ -9830,6 +9830,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stasis-sim"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "serde",
+ "sha2 0.10.9",
+ "stasis-rs",
+ "tokio",
+]
+
+[[package]]
 name = "stasis-wasm"
 version = "0.15.0"
 dependencies = [

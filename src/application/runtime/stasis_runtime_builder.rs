@@ -70,11 +70,13 @@ use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 use crate::ports::outbound::memory::memory_context_reader::MemoryContextReader;
 use crate::ports::outbound::memory::memory_context_writer::MemoryContextWriter;
 use crate::ports::outbound::memory::memory_operations::MemoryOperations;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::cluster_node_store::ClusterNodeStore;
 use crate::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 use crate::ports::outbound::runtime::endpoint_delivery_status_store::EndpointDeliveryStatusStore;
 use crate::ports::outbound::runtime::endpoint_routing_policy::EndpointRoutingPolicy;
 use crate::ports::outbound::runtime::endpoint_transport_publisher::EndpointTransportPublisher;
+use crate::ports::outbound::runtime::id_generator::IdGenerator;
 use crate::ports::outbound::runtime::runtime_metrics::RuntimeMetrics;
 use crate::ports::outbound::runtime::runtime_telemetry::RuntimeTelemetry;
 use crate::ports::outbound::runtime::runtime_tracing::RuntimeTracing;
@@ -159,6 +161,8 @@ pub struct StasisRuntimeBuilder {
     include_orchestration_pattern_handlers: bool,
     include_cluster_control_handlers: bool,
     extra_handlers: Vec<Arc<dyn JobHandler>>,
+    clock: Option<Arc<dyn Clock>>,
+    id_generator: Option<Arc<dyn IdGenerator>>,
     runtime_telemetry_metrics: Option<Arc<dyn RuntimeMetrics>>,
     runtime_telemetry_tracing: Option<Arc<dyn RuntimeTracing>>,
     #[cfg(feature = "llm-genai")]
@@ -239,6 +243,8 @@ impl StasisRuntimeBuilder {
             include_orchestration_pattern_handlers: true,
             include_cluster_control_handlers: true,
             extra_handlers: Vec::new(),
+            clock: None,
+            id_generator: None,
             runtime_telemetry_metrics: None,
             runtime_telemetry_tracing: None,
             #[cfg(feature = "llm-genai")]
@@ -456,6 +462,16 @@ impl StasisRuntimeBuilder {
         include_cluster_control_handlers
     );
 
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    pub fn with_id_generator(mut self, id_generator: Arc<dyn IdGenerator>) -> Self {
+        self.id_generator = Some(id_generator);
+        self
+    }
+
     pub async fn build(self) -> Result<RuntimeComposition> {
         Ok(self.build_with_handles().await?.0)
     }
@@ -463,7 +479,17 @@ impl StasisRuntimeBuilder {
     /// Build the runtime plus MCP bridge handles for the composition root.
     #[cfg_attr(not(feature = "llm-chat"), allow(unused_variables))]
     pub async fn build_with_handles(self) -> Result<(RuntimeComposition, McpBridgeHandles)> {
-        let mut runtime = RuntimeFactory::build(self.backend).await?;
+        let clock = self
+            .clock
+            .clone()
+            .unwrap_or_else(RuntimeFactory::default_clock);
+        let id_generator = self
+            .id_generator
+            .clone()
+            .unwrap_or_else(RuntimeFactory::default_id_generator);
+        let mut runtime =
+            RuntimeFactory::build_with(self.backend, Some(clock.clone()), Some(id_generator))
+                .await?;
         #[cfg(feature = "llm-genai")]
         let mut chat_middlewares = self.chat_middlewares;
 
@@ -510,9 +536,12 @@ impl StasisRuntimeBuilder {
                 self.memory_operations,
             )
             .await?;
-        let identity_memory_store =
-            RuntimeFactory::resolve_identity_memory_store(&runtime, self.identity_memory_store)
-                .await?;
+        let identity_memory_store = RuntimeFactory::resolve_identity_memory_store(
+            &runtime,
+            self.identity_memory_store,
+            clock,
+        )
+        .await?;
         #[cfg(any(feature = "llm-genai", feature = "surreal", feature = "sqlite"))]
         let default_thread_store = self.thread_store.clone();
         let configured_cluster_store = self.cluster_node_store.clone();

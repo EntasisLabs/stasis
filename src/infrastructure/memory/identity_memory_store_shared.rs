@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::ports::outbound::memory::identity_memory_models::{
@@ -14,6 +14,7 @@ pub fn render_sttp_bridge_node(
     bridge_reason: &str,
     from_status: Option<RelationshipStatus>,
     to_status: Option<RelationshipStatus>,
+    observed_at: DateTime<Utc>,
 ) -> String {
     let from_status = from_status
         .map(|value| format!("{value:?}"))
@@ -30,7 +31,7 @@ pub fn render_sttp_bridge_node(
 ⍉⟨ {{ rho: 0.91, kappa: 0.90, psi: 2.66 }} ⟩",
         actor,
         bridge_reason,
-        Utc::now().to_rfc3339(),
+        observed_at.to_rfc3339(),
         actor,
         relationship_id,
         from_status,
@@ -42,6 +43,7 @@ pub fn render_sttp_bridge_node(
 pub fn compute_graph_depth_with_cap(
     relationships: &[RelationshipEntity],
     max_depth_cap: usize,
+    now: DateTime<Utc>,
     mut next_claim_id: impl FnMut() -> String,
 ) -> (usize, Vec<FlattenedPolicyClaim>) {
     let map = relationships
@@ -82,7 +84,7 @@ pub fn compute_graph_depth_with_cap(
                 .collect::<Vec<_>>(),
             summary: "flattened governance chain due to graph depth cap".to_string(),
             confidence: rel.confidence,
-            timestamp: Utc::now(),
+            timestamp: now,
         })
         .collect::<Vec<_>>();
 

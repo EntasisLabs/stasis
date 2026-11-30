@@ -2,15 +2,37 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use chrono::Utc;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::delivery_endpoint::{DeliveryEndpoint, NewDeliveryEndpoint};
+use crate::infrastructure::runtime::system_clock::SystemClock;
+use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct InMemoryDeliveryEndpointStore {
     endpoints: Arc<RwLock<HashMap<String, DeliveryEndpoint>>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Default for InMemoryDeliveryEndpointStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InMemoryDeliveryEndpointStore {
+    pub fn new() -> Self {
+        Self {
+            endpoints: Arc::new(RwLock::new(HashMap::new())),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
 }
 
 #[async_trait]
@@ -60,7 +82,7 @@ impl DeliveryEndpointStore for InMemoryDeliveryEndpointStore {
         };
 
         endpoint.enabled = enabled;
-        endpoint.updated_at = Utc::now();
+        endpoint.updated_at = self.clock.now();
         Ok(true)
     }
 
@@ -69,7 +91,7 @@ impl DeliveryEndpointStore for InMemoryDeliveryEndpointStore {
             StasisError::PortFailure("delivery endpoint store lock poisoned".to_string())
         })?;
 
-        let now = Utc::now();
+        let now = self.clock.now();
         if let Some(existing) = endpoints.get(&endpoint.endpoint_id) {
             let mut record = endpoint.into_record();
             record.created_at = existing.created_at;

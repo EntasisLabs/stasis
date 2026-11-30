@@ -1,11 +1,12 @@
 //! `stasisd` — declarative Stasis engine (ADR-0008).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod config;
 mod error;
 mod health;
 mod host;
-mod join_e2e;
 mod job_types;
+mod join_e2e;
 mod model;
 mod parse;
 mod provenance;
@@ -33,9 +34,9 @@ use stasis::sdk::runtime_sdk::RuntimeSdk;
 
 use crate::config::CliArgs;
 use crate::error::StasisdError;
-use crate::host::{run_host, HostOptions};
+use crate::host::{HostOptions, run_host};
 use crate::model::API_VERSION;
-use crate::provenance::{managed_recurring_id, MANAGED_BY, MANAGED_ID_PREFIX};
+use crate::provenance::{MANAGED_BY, MANAGED_ID_PREFIX, managed_recurring_id};
 use crate::runtime_config::resolve_stasisd_runtime_backend_from_env;
 
 #[tokio::main]
@@ -96,11 +97,7 @@ async fn run() -> Result<(), StasisdError> {
         reconcile_interval: args.reconcile_interval,
         debounce: args.debounce,
         tick: args.tick.clone(),
-        max_ticks: if args.once {
-            Some(1)
-        } else {
-            args.max_ticks
-        },
+        max_ticks: if args.once { Some(1) } else { args.max_ticks },
         run_for: args.run_for,
         healthz_addr: args.healthz_addr,
         endpoint_store: Some(endpoint_store),
@@ -112,10 +109,7 @@ async fn run() -> Result<(), StasisdError> {
         report.ticks,
         report.reconciles,
         report.last_tick,
-        report
-            .last_reconcile
-            .as_ref()
-            .map(|r| r.created.len()),
+        report.last_reconcile.as_ref().map(|r| r.created.len()),
         report
             .last_reconcile
             .as_ref()

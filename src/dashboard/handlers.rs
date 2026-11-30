@@ -3,20 +3,17 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::Router;
+use axum::extract::Request;
 use axum::extract::{Json, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::extract::Request;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::application::dto::EndpointFailureTrendDirection;
-use crate::domain::errors::StasisError;
 use crate::dashboard::assets;
-use crate::dashboard::trace_context::propagate_inbound_trace_context;
 use crate::dashboard::dto::{
     ClusterNodeCardDto, DashboardDto, EndpointInspectorDto, EndpointRowDto, EventInspectorDto,
     InspectorView, JobInspectorDto, JobRowDto, NodeInspectorDto, OutboxEventRowDto,
@@ -25,6 +22,8 @@ use crate::dashboard::dto::{
 use crate::dashboard::service::{
     DashboardQueryService, InspectEntity, WorkflowRunDraftRequest, WorkflowSaveRequest,
 };
+use crate::dashboard::trace_context::propagate_inbound_trace_context;
+use crate::domain::errors::StasisError;
 
 #[derive(Clone)]
 pub struct DashboardState {
@@ -72,7 +71,10 @@ pub fn router(state: DashboardState) -> Router {
         .route("/scheduler/materialize", post(action_scheduler_materialize))
         .route("/scheduler/process", post(action_scheduler_process_queue))
         .route("/scheduler/publish", post(action_scheduler_publish_pending))
-        .route("/scheduler/replay", post(action_scheduler_replay_deadletter))
+        .route(
+            "/scheduler/replay",
+            post(action_scheduler_replay_deadletter),
+        )
         .route("/workflows/run-draft", post(action_workflow_run_draft))
         .route("/workflows/save", post(action_workflow_save))
         .route("/workflows/execute", post(action_workflow_execute))
@@ -91,7 +93,10 @@ pub fn router(state: DashboardState) -> Router {
         .route("/stream/jobs", get(stream_jobs))
         .route("/stream/outbox", get(stream_outbox))
         .route("/stream/nodes", get(stream_nodes))
-        .route("/stream/workflow-reflection", get(stream_workflow_reflection))
+        .route(
+            "/stream/workflow-reflection",
+            get(stream_workflow_reflection),
+        )
         .route("/inspect/job/{id}", get(inspect_job))
         .route("/inspect/attempt/{id}", get(inspect_attempt))
         .route("/inspect/node/{id}", get(inspect_node))
@@ -173,9 +178,14 @@ async fn root() -> Redirect {
     Redirect::temporary("/dashboard")
 }
 
-async fn dashboard(State(state): State<DashboardState>) -> Result<Html<String>, (StatusCode, String)> {
+async fn dashboard(
+    State(state): State<DashboardState>,
+) -> Result<Html<String>, (StatusCode, String)> {
     render_template(DashboardPageTemplate {
-        refreshed_at: Utc::now().format("Updated %Y-%m-%d %H:%M UTC").to_string(),
+        refreshed_at: crate::infrastructure::runtime::system_clock::SystemClock
+            .now()
+            .format("Updated %Y-%m-%d %H:%M UTC")
+            .to_string(),
         demo_seed_mode: state.demo_seed_mode,
     })
 }
@@ -250,8 +260,7 @@ async fn stream_workflow_reflection(
 }
 
 fn is_advanced_mode(mode: Option<&str>) -> bool {
-    mode
-        .map(str::trim)
+    mode.map(str::trim)
         .is_some_and(|value| value.eq_ignore_ascii_case("advanced"))
 }
 
@@ -351,9 +360,7 @@ async fn build_workflow_reflection_preview(
             .map(|types| types.total_types)
             .unwrap_or(0);
         let operation_total = info.exported_ops.len();
-        let capability_filter_lower = capability_filter
-            .as_ref()
-            .map(|value| value.to_lowercase());
+        let capability_filter_lower = capability_filter.as_ref().map(|value| value.to_lowercase());
         let effect_filter_lower = effect_filter.as_ref().map(|value| value.to_lowercase());
         let op_filter_lower = op_filter.as_ref().map(|value| value.to_lowercase());
         let operations = info
@@ -368,9 +375,9 @@ async fn build_workflow_reflection_preview(
                 let effect_ok = effect_filter_lower
                     .as_ref()
                     .is_none_or(|needle| op.effect.to_lowercase() == *needle);
-                let op_ok = op_filter_lower.as_ref().is_none_or(|needle| {
-                    op.op.to_lowercase().contains(needle)
-                });
+                let op_ok = op_filter_lower
+                    .as_ref()
+                    .is_none_or(|needle| op.op.to_lowercase().contains(needle));
                 capability_ok && effect_ok && op_ok
             })
             .take(8)
@@ -684,7 +691,9 @@ fn serialize_function_inputs_json(inputs: &BTreeMap<String, String>) -> String {
 }
 
 fn build_parameter_fields(
-    operation: Option<&crate::ports::outbound::runtime::workflow_reflection::WorkflowModuleOperationReflection>,
+    operation: Option<
+        &crate::ports::outbound::runtime::workflow_reflection::WorkflowModuleOperationReflection,
+    >,
     function_input: &str,
 ) -> Vec<WorkflowParameterFieldDto> {
     let mut entries = BTreeMap::<String, WorkflowParameterFieldDto>::new();
@@ -764,8 +773,9 @@ fn build_parameter_fields(
 }
 
 fn validate_function_inputs_payload(raw: &str) -> Result<(), String> {
-    let map = serde_json::from_str::<BTreeMap<String, String>>(raw)
-        .map_err(|err| format!("function_inputs must be JSON object map (node_id -> payload): {err}"))?;
+    let map = serde_json::from_str::<BTreeMap<String, String>>(raw).map_err(|err| {
+        format!("function_inputs must be JSON object map (node_id -> payload): {err}")
+    })?;
 
     for (node_id, payload) in map {
         let payload = payload.trim();
@@ -1007,18 +1017,20 @@ fn sanitize_iterator_name(raw: Option<&str>) -> String {
         .unwrap_or("GuidedLoop");
     let mut out = candidate
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
 
     if out.is_empty() {
         return "GuidedLoop".to_string();
     }
 
-    if out
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_digit())
-    {
+    if out.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
         out.insert(0, '_');
     }
 
@@ -1106,7 +1118,9 @@ fn build_compile_spec_from_topology_graph(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())?;
 
-            let start_index = ordered_nodes.iter().position(|node| node == start_node_id)?;
+            let start_index = ordered_nodes
+                .iter()
+                .position(|node| node == start_node_id)?;
             let end_index = ordered_nodes.iter().position(|node| node == end_node_id)?;
             if start_index > end_index {
                 return None;
@@ -1314,7 +1328,9 @@ fn render_graph_set_state(initial_state: Option<&serde_json::Value>) -> Option<S
                 .chars()
                 .next()
                 .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-                && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                && key
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
             {
                 key.to_string()
             } else {
@@ -1362,7 +1378,10 @@ fn compile_graph_operation_step(step: &WorkflowGraphOperationSpec) -> Option<(St
 
     if let Some((module_id, function_id)) = normalize_function_step(step.op.as_str()) {
         let args = render_graph_call_args(step.args.as_ref());
-        return Some((module_id.clone(), format!("{module_id}.{function_id}{args}")));
+        return Some((
+            module_id.clone(),
+            format!("{module_id}.{function_id}{args}"),
+        ));
     }
 
     if step.args.is_none() {
@@ -1728,8 +1747,7 @@ fn compile_grapheme_source_from_function_steps(
                             {
                                 key.to_string()
                             } else {
-                                serde_json::to_string(key)
-                                    .unwrap_or_else(|_| "\"key\"".to_string())
+                                serde_json::to_string(key).unwrap_or_else(|_| "\"key\"".to_string())
                             };
                             format!("{key_rendered}: {}", inner(value))
                         })
@@ -1777,7 +1795,13 @@ fn compile_grapheme_source_from_function_steps(
 fn sanitize_executable_name(workflow_id: &str) -> String {
     let mut out = workflow_id
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
 
     if out.is_empty() {
@@ -2073,103 +2097,103 @@ async fn view_section(
 
             let function_tiles = if reflected_function_tiles.is_empty() {
                 match selected_module_catalog.as_str() {
-                "textops" => vec![
-                    build_workflow_function_tile_dto(
-                        "textops",
-                        "normalize",
-                        "Normalize Text".to_string(),
-                        "Clean and normalize input text before downstream steps.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "textops",
-                        "to_markdown",
-                        "Transform To Markdown".to_string(),
-                        "Convert extracted content into markdown-friendly output.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "textops",
-                        "truncate",
-                        "Trim Length".to_string(),
-                        "Limit token-heavy output before handing off to the model.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                ],
-                "healthcheck" => vec![
-                    build_workflow_function_tile_dto(
-                        "healthcheck",
-                        "runtime_ready",
-                        "Runtime Ready Check".to_string(),
-                        "Verify runtime prerequisites before execution.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "healthcheck",
-                        "provider_probe",
-                        "Provider Probe".to_string(),
-                        "Validate external provider availability for this run.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "healthcheck",
-                        "queue_access",
-                        "Queue Access Check".to_string(),
-                        "Confirm queue bindings and permissions are valid.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                ],
-                _ => vec![
-                    build_workflow_function_tile_dto(
-                        "core",
-                        "echo",
-                        "Echo Message".to_string(),
-                        "Pass message context forward as a baseline function step.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "core",
-                        "websearch",
-                        "Web Search".to_string(),
-                        "Fetch web results as input for extraction and synthesis steps."
-                            .to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                    build_workflow_function_tile_dto(
-                        "core",
-                        "extract_html",
-                        "Extract HTML Elements".to_string(),
-                        "Collect structured fragments from fetched HTML content.".to_string(),
-                        None,
-                        None,
-                        "Read".to_string(),
-                        "stable".to_string(),
-                    ),
-                ],
+                    "textops" => vec![
+                        build_workflow_function_tile_dto(
+                            "textops",
+                            "normalize",
+                            "Normalize Text".to_string(),
+                            "Clean and normalize input text before downstream steps.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "textops",
+                            "to_markdown",
+                            "Transform To Markdown".to_string(),
+                            "Convert extracted content into markdown-friendly output.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "textops",
+                            "truncate",
+                            "Trim Length".to_string(),
+                            "Limit token-heavy output before handing off to the model.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                    ],
+                    "healthcheck" => vec![
+                        build_workflow_function_tile_dto(
+                            "healthcheck",
+                            "runtime_ready",
+                            "Runtime Ready Check".to_string(),
+                            "Verify runtime prerequisites before execution.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "healthcheck",
+                            "provider_probe",
+                            "Provider Probe".to_string(),
+                            "Validate external provider availability for this run.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "healthcheck",
+                            "queue_access",
+                            "Queue Access Check".to_string(),
+                            "Confirm queue bindings and permissions are valid.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                    ],
+                    _ => vec![
+                        build_workflow_function_tile_dto(
+                            "core",
+                            "echo",
+                            "Echo Message".to_string(),
+                            "Pass message context forward as a baseline function step.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "core",
+                            "websearch",
+                            "Web Search".to_string(),
+                            "Fetch web results as input for extraction and synthesis steps."
+                                .to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                        build_workflow_function_tile_dto(
+                            "core",
+                            "extract_html",
+                            "Extract HTML Elements".to_string(),
+                            "Collect structured fragments from fetched HTML content.".to_string(),
+                            None,
+                            None,
+                            "Read".to_string(),
+                            "stable".to_string(),
+                        ),
+                    ],
                 }
             } else {
                 reflected_function_tiles
@@ -2212,10 +2236,7 @@ async fn view_section(
                 .filter_map(normalize_module_kind)
                 .collect::<Vec<_>>();
 
-            let requested_add_module = query
-                .add_module
-                .as_deref()
-                .and_then(normalize_module_kind);
+            let requested_add_module = query.add_module.as_deref().and_then(normalize_module_kind);
             if let Some(kind) = requested_add_module.as_ref() {
                 custom_module_kinds.push(kind.clone());
             }
@@ -2279,7 +2300,8 @@ async fn view_section(
 
             let selected_lane = lane_rows.iter().find(|lane| lane.selected);
             let selected_queue_running = selected_lane.map(|lane| lane.running_jobs).unwrap_or(0);
-            let selected_queue_succeeded = selected_lane.map(|lane| lane.succeeded_jobs).unwrap_or(0);
+            let selected_queue_succeeded =
+                selected_lane.map(|lane| lane.succeeded_jobs).unwrap_or(0);
             let selected_queue_failed = selected_lane.map(|lane| lane.failed_jobs).unwrap_or(0);
 
             let mut graph_nodes = Vec::new();
@@ -2304,15 +2326,17 @@ async fn view_section(
                     .cloned()
                     .unwrap_or_else(|| "{}".to_string());
 
-                let marks_added_node = requested_add_function.as_ref().is_some_and(
-                    |(add_module, add_function)| {
-                        add_module == module_id
-                            && add_function == function_id
-                            && index == custom_function_steps.len() - 1
-                    },
-                ) || requested_add_module.as_ref().is_some_and(|added| {
-                    added == module_id && index == custom_function_steps.len() - 1
-                });
+                let marks_added_node =
+                    requested_add_function
+                        .as_ref()
+                        .is_some_and(|(add_module, add_function)| {
+                            add_module == module_id
+                                && add_function == function_id
+                                && index == custom_function_steps.len() - 1
+                        })
+                        || requested_add_module.as_ref().is_some_and(|added| {
+                            added == module_id && index == custom_function_steps.len() - 1
+                        });
                 if marks_added_node {
                     added_node_id = Some(id.clone());
                 }
@@ -2324,12 +2348,12 @@ async fn view_section(
                     status: "draft".to_string(),
                     status_tone: "neutral".to_string(),
                     count: 0,
-                    input_hint: input_schema_ref.clone().unwrap_or_else(|| {
-                        "Piped from previous Grapheme function".to_string()
-                    }),
-                    output_hint: output_schema_ref.clone().unwrap_or_else(|| {
-                        "Piped to next Grapheme function".to_string()
-                    }),
+                    input_hint: input_schema_ref
+                        .clone()
+                        .unwrap_or_else(|| "Piped from previous Grapheme function".to_string()),
+                    output_hint: output_schema_ref
+                        .clone()
+                        .unwrap_or_else(|| "Piped to next Grapheme function".to_string()),
                     function_input,
                     input_schema_ref,
                     output_schema_ref,
@@ -2365,7 +2389,8 @@ async fn view_section(
                         status: node.status.clone(),
                         summary: match node.node_type.as_str() {
                             _ if node.node_type.contains('.') => {
-                                "Executes a Grapheme function step in the current chain.".to_string()
+                                "Executes a Grapheme function step in the current chain."
+                                    .to_string()
                             }
                             _ => "Handles workflow processing.".to_string(),
                         },
@@ -2377,17 +2402,12 @@ async fn view_section(
                         effect: node.effect.clone(),
                         stability: node.stability.clone(),
                         parameter_fields: {
-                            let (module_id, function_id) = node
-                                .node_type
-                                .split_once('.')
-                                .unwrap_or(("", ""));
+                            let (module_id, function_id) =
+                                node.node_type.split_once('.').unwrap_or(("", ""));
                             let operation = reflected_module_operations
                                 .get(module_id)
                                 .and_then(|ops| ops.iter().find(|op| op.op == function_id));
-                            build_parameter_fields(
-                                operation,
-                                node.function_input.as_str(),
-                            )
+                            build_parameter_fields(operation, node.function_input.as_str())
                         },
                         count: node.count,
                     })
@@ -2420,25 +2440,23 @@ async fn view_section(
 
             let dsl_preview = format!(
                 "workflow \"{}\" {{\n  queue \"{}\"\n  modules [{}]\n  function_steps [{}]\n}}",
-                selected_name,
-                selected_queue_name,
-                module_preview,
-                function_steps_preview,
+                selected_name, selected_queue_name, module_preview, function_steps_preview,
             );
 
-            let custom_function_steps_csv = join_function_steps_csv(custom_function_steps.as_slice());
-            let custom_function_inputs_json = serialize_function_inputs_json(&custom_function_inputs);
+            let custom_function_steps_csv =
+                join_function_steps_csv(custom_function_steps.as_slice());
+            let custom_function_inputs_json =
+                serialize_function_inputs_json(&custom_function_inputs);
 
-            let grapheme_source_preview =
-                compile_grapheme_source_from_function_steps(
-                    selected_id.as_str(),
-                    selected_queue_name.as_str(),
-                    custom_function_steps_csv.as_str(),
-                    Some(custom_function_inputs_json.as_str()),
-                )
-                .unwrap_or_else(|| {
-                    default_grapheme_source(selected_id.as_str(), selected_queue_name.as_str())
-                });
+            let grapheme_source_preview = compile_grapheme_source_from_function_steps(
+                selected_id.as_str(),
+                selected_queue_name.as_str(),
+                custom_function_steps_csv.as_str(),
+                Some(custom_function_inputs_json.as_str()),
+            )
+            .unwrap_or_else(|| {
+                default_grapheme_source(selected_id.as_str(), selected_queue_name.as_str())
+            });
 
             render_template(WorkflowsViewTemplate {
                 lanes: lane_rows,
@@ -2811,17 +2829,14 @@ async fn action_workflow_save(
         });
     }
 
-    let compiled_from_graph = payload
-        .graph_state
-        .as_deref()
-        .and_then(|graph| {
-            compile_grapheme_source_from_graph_state(
-                payload.workflow_id.trim(),
-                payload.queue.trim(),
-                graph,
-                payload.function_inputs.as_deref(),
-            )
-        });
+    let compiled_from_graph = payload.graph_state.as_deref().and_then(|graph| {
+        compile_grapheme_source_from_graph_state(
+            payload.workflow_id.trim(),
+            payload.queue.trim(),
+            graph,
+            payload.function_inputs.as_deref(),
+        )
+    });
     let compiled_from_steps = if compiled_from_graph.is_none() {
         payload.function_steps.as_deref().and_then(|steps| {
             compile_grapheme_source_from_function_steps(
@@ -2918,17 +2933,14 @@ async fn action_workflow_run_draft(
         });
     }
 
-    let compiled_from_graph = payload
-        .graph_state
-        .as_deref()
-        .and_then(|graph| {
-            compile_grapheme_source_from_graph_state(
-                payload.workflow_id.trim(),
-                payload.queue.trim(),
-                graph,
-                payload.function_inputs.as_deref(),
-            )
-        });
+    let compiled_from_graph = payload.graph_state.as_deref().and_then(|graph| {
+        compile_grapheme_source_from_graph_state(
+            payload.workflow_id.trim(),
+            payload.queue.trim(),
+            graph,
+            payload.function_inputs.as_deref(),
+        )
+    });
     let compiled_from_steps = if compiled_from_graph.is_none() {
         payload.function_steps.as_deref().and_then(|steps| {
             compile_grapheme_source_from_function_steps(
@@ -2987,7 +2999,8 @@ async fn action_workflow_run_draft(
         Err(err) => return Err(internal_error(err)),
     };
 
-    let execution_value = serde_json::from_str::<Value>(run.execution_json.as_str()).unwrap_or(Value::Null);
+    let execution_value =
+        serde_json::from_str::<Value>(run.execution_json.as_str()).unwrap_or(Value::Null);
     let final_state_value =
         serde_json::from_str::<Value>(run.final_state_json.as_str()).unwrap_or(Value::Null);
     let outcome = execution_value
@@ -3047,7 +3060,11 @@ async fn action_workflow_execute(
 ) -> Result<Html<String>, (StatusCode, String)> {
     let executed = state
         .service
-        .workflow_execute(payload.workflow_id.trim(), payload.queue.trim(), "workflow-ui")
+        .workflow_execute(
+            payload.workflow_id.trim(),
+            payload.queue.trim(),
+            "workflow-ui",
+        )
         .await
         .map_err(internal_error)?;
 
@@ -3087,10 +3104,7 @@ async fn action_workflow_execute(
                 executed.graph_function_inputs_json.clone()
             },
             executed.reflected_at_utc,
-            executed
-                .leased_job_id
-                .as_deref()
-                .unwrap_or("unknown"),
+            executed.leased_job_id.as_deref().unwrap_or("unknown"),
             executed.queue
         ),
     };
@@ -3182,25 +3196,24 @@ mod tests {
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
 
+    use crate::application::runtime::in_memory_runtime::InMemoryRuntime;
+    use crate::application::runtime::runtime_factory::RuntimeComposition;
     use crate::dashboard::dto::{
         ClusterMapDto, DashboardDto, EndpointRowDto, InspectorView, JobRowDto, OutboxEventRowDto,
         RecurringDefinitionRowDto, SystemKpiDto, UiListPanel,
     };
     use crate::dashboard::service::{
         DashboardQueryService, InspectEntity, RuntimeDashboardQueryService,
-        WorkflowExecuteResult, WorkflowRunDraftRequest, WorkflowRunDraftResult,
-        WorkflowSaveRequest, WorkflowDiagnosticsResult, WorkflowSaveResult,
+        WorkflowDiagnosticsResult, WorkflowExecuteResult, WorkflowRunDraftRequest,
+        WorkflowRunDraftResult, WorkflowSaveRequest, WorkflowSaveResult,
         WorkflowSavedRevisionSummary,
     };
-    use crate::application::runtime::in_memory_runtime::InMemoryRuntime;
-    use crate::application::runtime::runtime_factory::RuntimeComposition;
-    use crate::ports::outbound::runtime::workflow_reflection::{
-        WorkflowModuleInfoReflection, WorkflowModuleSearchReflection,
-        WorkflowModuleOperationReflection, WorkflowModuleSearchMatchReflection,
-        WorkflowModuleTypesReflection, WorkflowSourceReflection,
-        WorkflowExecutableKind, WorkflowExecutableReflection,
-    };
     use crate::domain::errors::{Result, StasisError};
+    use crate::ports::outbound::runtime::workflow_reflection::{
+        WorkflowExecutableKind, WorkflowExecutableReflection, WorkflowModuleInfoReflection,
+        WorkflowModuleOperationReflection, WorkflowModuleSearchMatchReflection,
+        WorkflowModuleSearchReflection, WorkflowModuleTypesReflection, WorkflowSourceReflection,
+    };
 
     use super::{DashboardState, router};
 
@@ -3306,7 +3319,9 @@ mod tests {
             Self::unsupported()
         }
 
-        async fn endpoint_failure_rate_trends(&self) -> Vec<crate::application::dto::EndpointFailureRateTrendRow> {
+        async fn endpoint_failure_rate_trends(
+            &self,
+        ) -> Vec<crate::application::dto::EndpointFailureRateTrendRow> {
             vec![]
         }
 
@@ -3336,7 +3351,10 @@ mod tests {
             })
         }
 
-        async fn workflow_modules_search(&self, _query: &str) -> Result<WorkflowModuleSearchReflection> {
+        async fn workflow_modules_search(
+            &self,
+            _query: &str,
+        ) -> Result<WorkflowModuleSearchReflection> {
             Ok(WorkflowModuleSearchReflection {
                 query: "core".to_string(),
                 count: 1,
@@ -3350,9 +3368,12 @@ mod tests {
             })
         }
 
-        async fn workflow_module_info(&self, module_id: &str) -> Result<Option<WorkflowModuleInfoReflection>> {
+        async fn workflow_module_info(
+            &self,
+            module_id: &str,
+        ) -> Result<Option<WorkflowModuleInfoReflection>> {
             Ok(Some(WorkflowModuleInfoReflection {
-            module_id: module_id.to_string(),
+                module_id: module_id.to_string(),
                 version: "1.0.0".to_string(),
                 entrypoint: "core.wasm".to_string(),
                 required_capabilities: vec!["io".to_string()],
@@ -3370,9 +3391,12 @@ mod tests {
             }))
         }
 
-        async fn workflow_module_types(&self, module_id: &str) -> Result<Option<WorkflowModuleTypesReflection>> {
+        async fn workflow_module_types(
+            &self,
+            module_id: &str,
+        ) -> Result<Option<WorkflowModuleTypesReflection>> {
             Ok(Some(WorkflowModuleTypesReflection {
-            module_id: module_id.to_string(),
+                module_id: module_id.to_string(),
                 total_types: 1,
                 types: vec![WorkflowModuleOperationReflection {
                     op: "echo".to_string(),
@@ -3401,7 +3425,9 @@ mod tests {
             Ok(WorkflowDiagnosticsResult {
                 enabled: true,
                 provider: "grapheme-compiler+reflection".to_string(),
-                summary: "No issues from grapheme-compiler+reflection for the current source snapshot.".to_string(),
+                summary:
+                    "No issues from grapheme-compiler+reflection for the current source snapshot."
+                        .to_string(),
                 diagnostics: vec![],
             })
         }
@@ -4189,7 +4215,9 @@ mod tests {
             .await
             .expect("body should read");
         let html = String::from_utf8(body.to_vec()).expect("body should be utf8");
-        assert!(html.contains("id=\"workflow-function-steps-state\" value=\"core.echo,textops.to_markdown\""));
+        assert!(html.contains(
+            "id=\"workflow-function-steps-state\" value=\"core.echo,textops.to_markdown\""
+        ));
         assert!(html.contains("node-fn-core-echo-1"));
         assert!(html.contains("node-fn-textops-to_markdown-2"));
     }
@@ -4357,8 +4385,12 @@ mod tests {
         assert!(source.contains("set {"));
         assert!(source.contains("workflow_id: \"wf-search\""));
         assert!(source.contains("queue: \"default\""));
-        assert!(source.contains("|> websearch.search(max_results: 3, query: \"Rust async runtime patterns\")"));
-        assert!(source.contains("iterator ParseResults on Any @loop(max: 3, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "|> websearch.search(max_results: 3, query: \"Rust async runtime patterns\")"
+        ));
+        assert!(source.contains(
+            "iterator ParseResults on Any @loop(max: 3, each: $current.results, merge: \"append\")"
+        ));
         assert!(source.contains("http.get("));
         assert!(source.contains("$current.url"));
         assert!(source.contains("|> html.to_md("));
@@ -4384,7 +4416,11 @@ mod tests {
         .expect("graph source should compile");
 
         assert!(!source.contains("set {"));
-        assert!(source.contains("websearch.search(max_results: 3, query: \"Rust async runtime patterns\")"));
+        assert!(
+            source.contains(
+                "websearch.search(max_results: 3, query: \"Rust async runtime patterns\")"
+            )
+        );
     }
 
     #[test]
@@ -4445,7 +4481,10 @@ mod tests {
         assert!(source.contains("ApprovalState { status: \"reviewing\""));
         assert!(!source.contains("set { workflow_id:"));
         assert!(source.contains("mutation ApproveRequest on ApprovalState -> ApprovalState"));
-        assert!(source.contains("apply state { actor: \"policy-engine\", mutation: \"ApproveRequest\" }"));
+        assert!(
+            source
+                .contains("apply state { actor: \"policy-engine\", mutation: \"ApproveRequest\" }")
+        );
         assert!(source.contains("transition $current.status -> approved"));
     }
 
@@ -4468,7 +4507,7 @@ mod tests {
         .expect("expr graph source should compile");
 
         assert!(source.contains("import core from \"grapheme/core\""));
-        assert!(source.contains("core.pick(fields: [\"title\", \"url\"])") );
+        assert!(source.contains("core.pick(fields: [\"title\", \"url\"])"));
     }
 
     #[test]
@@ -4532,7 +4571,9 @@ mod tests {
         assert!(source.contains("import http from \"grapheme/http\""));
         assert!(source.contains("import html from \"grapheme/html\""));
         assert!(source.contains("|> GuidedLoop"));
-        assert!(source.contains("iterator GuidedLoop on Any @loop(max: 3, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "iterator GuidedLoop on Any @loop(max: 3, each: $current.results, merge: \"append\")"
+        ));
         assert!(source.contains("http.get()"));
         assert!(source.contains("html.to_markdown()"));
     }
@@ -4613,7 +4654,9 @@ mod tests {
 
         assert!(source.contains("set { query: \"rust async\" }"));
         assert!(source.contains("core.websearch()"));
-        assert!(source.contains("iterator GuidedLoop on Any @loop(max: 2, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "iterator GuidedLoop on Any @loop(max: 2, each: $current.results, merge: \"append\")"
+        ));
     }
 
     #[test]
@@ -4644,7 +4687,9 @@ mod tests {
         .expect("named guided loop topology should compile");
 
         assert!(source.contains("|> FetchPages"));
-        assert!(source.contains("iterator FetchPages on Any @loop(max: 3, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "iterator FetchPages on Any @loop(max: 3, each: $current.results, merge: \"append\")"
+        ));
     }
 
     #[test]
@@ -4689,7 +4734,9 @@ mod tests {
         assert!(source.contains("core.websearch()"));
         assert!(source.contains("|> FetchPages"));
         assert!(source.contains("|> RenderMarkdown"));
-        assert!(source.contains("iterator FetchPages on Any @loop(max: 3, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "iterator FetchPages on Any @loop(max: 3, each: $current.results, merge: \"append\")"
+        ));
         assert!(source.contains("iterator RenderMarkdown on Any @loop(max: 2, each: $current.results, merge: \"append\")"));
     }
 
@@ -4730,7 +4777,9 @@ mod tests {
 
         assert!(!source.contains("|> IncompleteLoop"));
         assert!(source.contains("|> FetchPages"));
-        assert!(source.contains("iterator FetchPages on Any @loop(max: 2, each: $current.results, merge: \"append\")"));
+        assert!(source.contains(
+            "iterator FetchPages on Any @loop(max: 2, each: $current.results, merge: \"append\")"
+        ));
     }
 
     #[test]
@@ -4800,7 +4849,10 @@ mod tests {
             .workflow_saved_revision_summary("wf-draft")
             .await
             .expect("summary lookup should succeed");
-        assert!(saved_summary.is_none(), "draft run should not persist revision");
+        assert!(
+            saved_summary.is_none(),
+            "draft run should not persist revision"
+        );
     }
 
     #[tokio::test]
