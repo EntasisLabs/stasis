@@ -741,9 +741,12 @@ where
             .incr_counter(metric_keys::WORKER_PROCESS_ONCE_TOTAL, 1);
 
         self.recover_stale(now).await?;
-        // `now` is authoritative. Callers that want the injected clock pass
-        // `clock.now()` (`process_once_now`). Do not mix in a second wall-clock
-        // sample: that overrides a simulation clock whenever wall time is later.
+        // Recovery commits inside the native lock at `clock.now()`, which can
+        // be later than the caller's sample. A zero-delay retry is scheduled
+        // at that later reading (`native_completion_atomicity`). Move forward
+        // on this same clock so the retry is due in this tick. The SDK passes
+        // `clock.now()`, not `Utc::now()`, so this cannot pull in a second clock.
+        let now = now.max(self.clock.now());
 
         let Some(mut job) = self
             .job_store
