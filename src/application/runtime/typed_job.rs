@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
 use crate::application::runtime::job_context::{JobConsumeError, JobContext, JobResult};
@@ -107,6 +109,15 @@ where
                     diagnostics: Some(diagnostics),
                 })
             }
+            Err(JobConsumeError::Retry { after, message }) => {
+                Ok(JobExecutionOutcome::RetryableFailure {
+                    message,
+                    execution_id: Some(job.id.clone()),
+                    diagnostics: None,
+                    retry_after_ms: after
+                        .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)),
+                })
+            }
             Err(JobConsumeError::Deferred {
                 scheduled_at,
                 message,
@@ -163,6 +174,28 @@ pub fn encode_typed_payload<T: StasisJob>(payload: &T) -> Result<String> {
     .map_err(|err| StasisError::PortFailure(format!("serialize typed job: {err}")))
 }
 
+/// Accepts a raw payload document or a [`TypedJobEnvelope`].
+///
+/// Built-in handlers keep reading the raw document `RuntimeWorkflowJobBuilder` writes.
+/// `enqueue_job` writes the envelope. Either form decodes to `T`.
+pub fn decode_typed_or_raw<T: DeserializeOwned>(
+    raw: &str,
+) -> std::result::Result<T, serde_json::Error> {
+    match serde_json::from_str::<T>(raw) {
+        Ok(value) => Ok(value),
+        Err(raw_err) => match serde_json::from_str::<TypedJobEnvelope<T>>(raw) {
+            Ok(envelope) => Ok(envelope.payload),
+            Err(_) => Err(raw_err),
+        },
+    }
+}
+
+enum Schedule {
+    Immediate,
+    At(DateTime<Utc>),
+    After(Duration),
+}
+
 pub struct TypedEnqueueBuilder<T> {
     payload: T,
     queue: String,
@@ -172,7 +205,7 @@ pub struct TypedEnqueueBuilder<T> {
     correlation_id: Option<String>,
     input_provenance: Option<crate::domain::runtime::provenance::ProvenanceRef>,
     placement: crate::domain::runtime::placement::PlacementConstraints,
-    scheduled_at: Option<DateTime<Utc>>,
+    schedule: Schedule,
     clock: Arc<dyn Clock>,
     id_generator: Arc<dyn IdGenerator>,
     trace_ids: Arc<W3cTraceIds>,
@@ -197,7 +230,7 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             correlation_id: None,
             input_provenance: None,
             placement: declared.placement,
-            scheduled_at: None,
+            schedule: Schedule::Immediate,
             clock,
             id_generator,
             trace_ids,
@@ -253,38 +286,59 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         self
     }
 
+    /// Run the job at an absolute time. The runtime clock decides when it is due.
+    /// A later [`Self::delay`] replaces this.
     pub fn scheduled_at(mut self, scheduled_at: DateTime<Utc>) -> Self {
-        self.scheduled_at = Some(scheduled_at);
+        self.schedule = Schedule::At(scheduled_at);
+        self
+    }
+
+    /// Run the job after `delay`, measured from the runtime clock at [`Self::send`].
+    /// A later [`Self::scheduled_at`] replaces this.
+    pub fn delay(mut self, delay: Duration) -> Self {
+        self.schedule = Schedule::After(delay);
         self
     }
 
     pub async fn send(self) -> Result<String> {
         let payload_ref = encode_typed_payload(&self.payload)?;
         let id = self.id_generator.try_next_id("job")?;
-        let scheduled_at = self.scheduled_at.unwrap_or_else(|| self.clock.now());
+        let now = self.clock.now();
+        let scheduled_at = match self.schedule {
+            Schedule::Immediate => now,
+            Schedule::At(at) => at,
+            Schedule::After(delay) => {
+                let delay = chrono::Duration::from_std(delay).map_err(|err| {
+                    StasisError::PortFailure(format!("delay is too large: {err}"))
+                })?;
+                now + delay
+            }
+        };
+        let explicit_key = self.idempotency_key.is_some();
         let idempotency_key = self.idempotency_key.unwrap_or_else(|| format!("idem-{id}"));
         let correlation_id = self.correlation_id.unwrap_or_else(|| id.clone());
-        self.job_store
-            .insert(
-                NewJob {
-                    id: id.clone(),
-                    queue: self.queue,
-                    job_type: T::NAME.to_string(),
-                    payload_ref,
-                    priority: self.priority,
-                    max_attempts: self.retry.max_attempts,
-                    idempotency_key,
-                    correlation_id,
-                    causation_id: "stasis-client".into(),
-                    trace_id: self.trace_ids.next(self.clock.now()),
-                    input_provenance: self.input_provenance,
-                    placement: self.placement,
-                    scheduled_at,
-                    backoff_policy: self.retry.backoff,
-                }
-                .into_job(),
-            )
-            .await?;
-        Ok(id)
+        let job = NewJob {
+            id: id.clone(),
+            queue: self.queue,
+            job_type: T::NAME.to_string(),
+            payload_ref,
+            priority: self.priority,
+            max_attempts: self.retry.max_attempts,
+            idempotency_key,
+            correlation_id,
+            causation_id: "stasis-client".into(),
+            trace_id: self.trace_ids.next(now),
+            input_provenance: self.input_provenance,
+            placement: self.placement,
+            scheduled_at,
+            backoff_policy: self.retry.backoff,
+        }
+        .into_job();
+        if explicit_key {
+            self.job_store.insert_if_new_idempotency_key(job).await
+        } else {
+            self.job_store.insert(job).await?;
+            Ok(id)
+        }
     }
 }

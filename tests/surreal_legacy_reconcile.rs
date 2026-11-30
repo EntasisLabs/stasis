@@ -1,5 +1,6 @@
 //! Pre-#31 Surreal rows have epoch, version, incarnation, and terminal cycle zero.
 //! Reconciliation must not trust those leases and must refuse a cycle it cannot prove.
+#![allow(clippy::disallowed_methods)]
 use chrono::Utc;
 use stasis::application::runtime::surreal_runtime::SurrealRuntime;
 use stasis::domain::runtime::execution::JobExecutionOutcome;

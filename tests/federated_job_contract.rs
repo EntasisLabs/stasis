@@ -1,4 +1,5 @@
 //! Federated job contract: provenance, placement leasing, fenced handoff, blobs, cross-runtime delivery.
+#![allow(clippy::disallowed_methods)]
 
 use std::sync::Arc;
 

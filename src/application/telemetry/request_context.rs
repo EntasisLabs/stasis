@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::application::telemetry::propagation::{trace_propagation_mode, TracePropagationMode};
+use crate::application::telemetry::propagation::{TracePropagationMode, trace_propagation_mode};
 use crate::ports::outbound::runtime::runtime_tracing::TraceContext;
 
 tokio::task_local! {

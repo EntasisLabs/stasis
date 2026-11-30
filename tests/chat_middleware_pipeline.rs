@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -129,10 +130,10 @@ impl AiChatClient for ModelToolCallClient {
                 reasoning_content: None,
                 model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt-4o-mini"),
                 provider_model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt-4o-mini"),
-            stop_reason: None,
+                stop_reason: None,
                 usage: Usage::default(),
                 captured_raw_body: None,
-            response_id: None,
+                response_id: None,
             });
         }
 
@@ -196,6 +197,7 @@ async fn runtime_builder_chat_middleware_executes_in_registered_order() {
     let now = Utc::now();
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(RecordingChatClient {
             events: events.clone(),
             fail: false,
@@ -259,6 +261,7 @@ async fn runtime_builder_chat_middleware_propagates_failures() {
     let now = Utc::now();
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(RecordingChatClient {
             events: events.clone(),
             fail: true,
@@ -337,6 +340,7 @@ async fn runtime_builder_cache_middleware_reuses_response_for_identical_requests
     let now = Utc::now();
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(RecordingChatClient {
             events: events.clone(),
             fail: false,
@@ -388,6 +392,7 @@ async fn runtime_builder_telemetry_and_cache_middlewares_emit_metrics() {
     let now = Utc::now();
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(RecordingChatClient {
             events,
             fail: false,

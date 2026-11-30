@@ -18,6 +18,17 @@ pub fn apply_retryable_failure(
     now: DateTime<Utc>,
     message: impl Into<String>,
 ) -> bool {
+    apply_retryable_failure_at(job, now, message, None)
+}
+
+/// Same as [`apply_retryable_failure`]. `retry_after_ms` replaces the backoff delay
+/// when the handler asked for a specific wait.
+pub fn apply_retryable_failure_at(
+    job: &mut Job,
+    now: DateTime<Utc>,
+    message: impl Into<String>,
+    retry_after_ms: Option<u64>,
+) -> bool {
     let message = message.into();
     job.attempts = job.attempts.saturating_add(1);
     job.last_error = Some(message);
@@ -31,7 +42,10 @@ pub fn apply_retryable_failure(
     } else {
         job.state = crate::domain::runtime::job::JobState::Enqueued;
         job.finished_at = None;
-        job.scheduled_at = next_backoff_at(job, now);
+        job.scheduled_at = match retry_after_ms {
+            Some(ms) => now + Duration::milliseconds(i64::try_from(ms).unwrap_or(i64::MAX)),
+            None => next_backoff_at(job, now),
+        };
         false
     }
 }

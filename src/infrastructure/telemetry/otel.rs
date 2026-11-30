@@ -5,10 +5,10 @@ use opentelemetry::global::BoxedTracer;
 use opentelemetry::metrics::{Counter, Histogram, Meter};
 use opentelemetry::trace::{TraceContextExt, Tracer};
 use opentelemetry::{Context, KeyValue};
+use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use opentelemetry_sdk::Resource;
 
 use crate::application::config::env::{non_empty, with_default};
 use crate::domain::errors::{Result, StasisError};
@@ -93,12 +93,12 @@ impl RuntimeTracing for OpenTelemetryTelemetry {
             .span_builder(name)
             .with_attributes(otel_attributes);
 
-        if let Some(parent) = parent {
-            if let Ok(trace_id) = opentelemetry::trace::TraceId::from_hex(&parent.trace_id) {
-                builder = builder.with_trace_id(trace_id);
-                if let Ok(span_id) = opentelemetry::trace::SpanId::from_hex(&parent.span_id) {
-                    builder = builder.with_span_id(span_id);
-                }
+        if let Some(parent) = parent
+            && let Ok(trace_id) = opentelemetry::trace::TraceId::from_hex(&parent.trace_id)
+        {
+            builder = builder.with_trace_id(trace_id);
+            if let Ok(span_id) = opentelemetry::trace::SpanId::from_hex(&parent.span_id) {
+                builder = builder.with_span_id(span_id);
             }
         }
 

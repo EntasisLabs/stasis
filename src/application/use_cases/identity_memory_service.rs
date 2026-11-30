@@ -98,7 +98,9 @@ impl IdentityMemoryService {
                 })
                 .await?;
 
-            if commit.committed && let Some(new_version) = commit.new_version {
+            if commit.committed
+                && let Some(new_version) = commit.new_version
+            {
                 expected_version = new_version;
             }
 

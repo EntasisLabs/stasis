@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use locus_sdk::application::memory_graph::MemoryGraphService;
+use locus_sdk::domain::graph::MemoryGraphRequest as LocusGraphRequest;
 use locus_sdk::prelude::{
     MemoryExplainRequest, MemoryExplainService, MemoryFindRequest as LocusFindRequest,
-    MemoryFindService, MemoryRecallRequest as LocusRecallRequest, MemoryRecallService,
-    MemorySort, MemoryPage,
+    MemoryFindService, MemoryPage, MemoryRecallRequest as LocusRecallRequest, MemoryRecallService,
+    MemorySort,
 };
-use locus_sdk::domain::graph::MemoryGraphRequest as LocusGraphRequest;
 
 use crate::domain::errors::{Result, StasisError};
 use crate::infrastructure::memory::locus_memory_mapping::{
@@ -59,11 +59,13 @@ impl MemoryContextReader for LocusContextReader {
                 limit: request.limit,
                 cursor: None,
             },
-            current_avec: request.current_avec.map(|avec| locus_core_rs::domain::models::AvecState {
-                stability: avec.stability,
-                friction: avec.friction,
-                logic: avec.logic,
-                autonomy: avec.autonomy,
+            current_avec: request.current_avec.map(|avec| {
+                locus_core_rs::domain::models::AvecState {
+                    stability: avec.stability,
+                    friction: avec.friction,
+                    logic: avec.logic,
+                    autonomy: avec.autonomy,
+                }
             }),
             query_text: request.query_text.clone(),
             ..Default::default()

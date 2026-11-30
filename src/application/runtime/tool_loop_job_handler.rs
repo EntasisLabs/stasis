@@ -79,8 +79,10 @@ impl ToolLoopJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<ToolLoopJobPayload, String> {
-        let payload: ToolLoopJobPayload = serde_json::from_str(raw)
-            .map_err(|err| format!("policy violation: invalid tool-loop payload json: {err}"))?;
+        let payload: ToolLoopJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid tool-loop payload json: {err}")
+            })?;
 
         if payload.user_prompt.trim().is_empty() {
             return Err(

@@ -1,5 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Failure-boundary and reconstruction tests for the row-level runtime tables.
+#![allow(clippy::disallowed_methods)]
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use stasis::application::runtime::{job_context::JobContext, sqlite_runtime::SqliteRuntime};

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use surrealdb::{engine::any::Any, Surreal};
+use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
 
 use crate::domain::errors::{Result, StasisError};
@@ -118,7 +118,7 @@ impl ClusterForwardOutcomeStore for SurrealClusterForwardOutcomeStore {
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, Utc};
-    use surrealdb::{engine::any::Any, Surreal};
+    use surrealdb::{Surreal, engine::any::Any};
 
     use crate::domain::runtime::cluster_node::ClusterForwardOutcome;
     use crate::ports::outbound::runtime::cluster_forward_outcome_store::ClusterForwardOutcomeStore;

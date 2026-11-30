@@ -1,5 +1,5 @@
 use crate::domain::agent::envelope::{
-    AgentEnvelope, EncodedAgentMessage, AGENT_ENVELOPE_SCHEMA_VERSION_V1,
+    AGENT_ENVELOPE_SCHEMA_VERSION_V1, AgentEnvelope, EncodedAgentMessage,
 };
 use crate::domain::errors::{Result, StasisError};
 use crate::ports::outbound::agent::message_codec::AgentMessageCodec;

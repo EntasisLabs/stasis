@@ -363,6 +363,7 @@ impl JobStore for SurrealJobStore {
                 message: crate::application::runtime::job_lifecycle::STALE_LEASE_MESSAGE.into(),
                 execution_id: None,
                 diagnostics: None,
+                retry_after_ms: None,
             },
             true,
         )
@@ -748,10 +749,10 @@ impl JobStore for SurrealJobStore {
                     .map_err(|e| Self::port_err("acquire execution", e))?;
                 let mut row = None;
                 for index in 0..response.num_statements() {
-                    if let Ok(records) = response.take::<Vec<JobRecord>>(index) {
-                        if let Some(record) = records.into_iter().next() {
-                            row = Some(record);
-                        }
+                    if let Ok(records) = response.take::<Vec<JobRecord>>(index)
+                        && let Some(record) = records.into_iter().next()
+                    {
+                        row = Some(record);
                     }
                 }
                 if let Some(record) = row {
@@ -775,6 +776,28 @@ impl JobStore for SurrealJobStore {
             "heartbeat",
             "owner-only heartbeat retired; use ExecutionGrant",
         ))
+    }
+    async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM type::table($table)")
+            .bind(("table", self.table.clone()))
+            .await
+            .map_err(|e| Self::port_err("find idempotency key", e))?;
+        let rows: Vec<JobRecord> = match response.take(0) {
+            Ok(rows) => rows,
+            Err(e) if e.to_string().contains("does not exist") => return Ok(None),
+            Err(e) => return Err(Self::port_err("decode idempotency key", e)),
+        };
+        let mut jobs = Vec::new();
+        for row in rows {
+            let job = Job::try_from(row)?;
+            if job.idempotency_key == key {
+                jobs.push(job);
+            }
+        }
+        jobs.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(jobs.into_iter().next())
     }
     async fn list_by_state(&self, state: JobState) -> Result<Vec<Job>> {
         let mut response = self

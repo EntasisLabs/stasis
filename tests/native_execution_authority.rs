@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use chrono::Utc;
 use stasis::application::runtime::{
     execution_commit::{CommitResult, ExecutionGrant},

@@ -1,9 +1,9 @@
 use locus_core_rs::domain::models::{SemanticLink, SttpNode};
+use locus_sdk::domain::memory::MetricRange as LocusMetricRange;
 use locus_sdk::prelude::{
     FallbackPolicy, MemoryFilter as LocusFilter, MemoryScope as LocusScope, MemoryScoring,
     MemorySortField as LocusSortField, SortDirection as LocusSortDirection, StrictnessMode,
 };
-use locus_sdk::domain::memory::MetricRange as LocusMetricRange;
 
 use crate::ports::outbound::memory::memory_models::{
     MemoryAvecState, MemoryFallbackPolicy, MemoryFilter, MemoryMetricRange, MemoryNode,

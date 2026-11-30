@@ -66,8 +66,10 @@ impl PromptChatJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<PromptJobPayload, String> {
-        let payload: PromptJobPayload = serde_json::from_str(raw)
-            .map_err(|err| format!("policy violation: invalid prompt job payload json: {err}"))?;
+        let payload: PromptJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid prompt job payload json: {err}")
+            })?;
 
         if payload.user_prompt.trim().is_empty() {
             return Err(

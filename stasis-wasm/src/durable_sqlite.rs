@@ -423,5 +423,5 @@ impl StasisDurableSqlite {
 }
 
 fn json_view(value: &impl Serialize) -> Result<String, JsValue> {
-    serde_json::to_string(value).map_err(|err| js_err(err))
+    serde_json::to_string(value).map_err(js_err)
 }

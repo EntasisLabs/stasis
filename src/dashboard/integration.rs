@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::dashboard::DashboardState;
 use crate::dashboard::handlers;
 use crate::dashboard::service::DashboardQueryService;
-use crate::dashboard::DashboardState;
 
 /// Router extension that mounts the built-in dashboard routes into an existing Axum app.
 ///
@@ -59,8 +59,8 @@ mod tests {
     use crate::dashboard::integration::DashboardRouterExt;
     use crate::dashboard::service::{
         DashboardQueryService, InspectEntity, RuntimeDashboardQueryService,
-        WorkflowDiagnostic, WorkflowDiagnosticSeverity, WorkflowDiagnosticsResult,
-        WorkflowExecuteResult, WorkflowSaveRequest, WorkflowSaveResult,
+        WorkflowDiagnosticsResult, WorkflowExecuteResult, WorkflowRunDraftRequest,
+        WorkflowRunDraftResult, WorkflowSaveRequest, WorkflowSaveResult,
         WorkflowSavedRevisionSummary,
     };
     use crate::domain::errors::{Result, StasisError};
@@ -162,7 +162,16 @@ mod tests {
             Self::unsupported()
         }
 
-        async fn endpoint_failure_rate_trends(&self) -> Vec<crate::application::dto::EndpointFailureRateTrendRow> {
+        async fn workflow_run_draft(
+            &self,
+            _request: WorkflowRunDraftRequest,
+        ) -> Result<WorkflowRunDraftResult> {
+            Self::unsupported()
+        }
+
+        async fn endpoint_failure_rate_trends(
+            &self,
+        ) -> Vec<crate::application::dto::EndpointFailureRateTrendRow> {
             vec![]
         }
 
@@ -170,15 +179,24 @@ mod tests {
             Self::unsupported()
         }
 
-        async fn workflow_modules_search(&self, _query: &str) -> Result<WorkflowModuleSearchReflection> {
+        async fn workflow_modules_search(
+            &self,
+            _query: &str,
+        ) -> Result<WorkflowModuleSearchReflection> {
             Self::unsupported()
         }
 
-        async fn workflow_module_info(&self, _module_id: &str) -> Result<Option<WorkflowModuleInfoReflection>> {
+        async fn workflow_module_info(
+            &self,
+            _module_id: &str,
+        ) -> Result<Option<WorkflowModuleInfoReflection>> {
             Self::unsupported()
         }
 
-        async fn workflow_module_types(&self, _module_id: &str) -> Result<Option<WorkflowModuleTypesReflection>> {
+        async fn workflow_module_types(
+            &self,
+            _module_id: &str,
+        ) -> Result<Option<WorkflowModuleTypesReflection>> {
             Self::unsupported()
         }
 
@@ -196,7 +214,9 @@ mod tests {
             Ok(WorkflowDiagnosticsResult {
                 enabled: true,
                 provider: "grapheme-compiler+reflection".to_string(),
-                summary: "No issues from grapheme-compiler+reflection for the current source snapshot.".to_string(),
+                summary:
+                    "No issues from grapheme-compiler+reflection for the current source snapshot."
+                        .to_string(),
                 diagnostics: vec![],
             })
         }
@@ -204,6 +224,22 @@ mod tests {
         async fn inspect(&self, _entity: InspectEntity) -> Result<InspectorView> {
             Self::unsupported()
         }
+    }
+
+    #[tokio::test]
+    async fn readme_mounts_the_dashboard_on_an_axum_router() {
+        use crate::sdk::runtime_sdk::RuntimeSdk;
+
+        let stasis = RuntimeSdk::in_memory().await.expect("runtime");
+        let token = "replace-me";
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            stasis.runtime().clone(),
+        ));
+        let _app = Router::new().add_dashboard_with(service, |state| {
+            state
+                .with_action_auth_bearer_token(token)
+                .with_action_required_role("scheduler.admin")
+        });
     }
 
     #[tokio::test]
@@ -228,7 +264,9 @@ mod tests {
     async fn add_dashboard_with_applies_action_auth_configuration() {
         let app: Router = Router::new().add_dashboard_with(
             Arc::new(StubDashboardService),
-            |state: crate::dashboard::DashboardState| state.with_action_auth_bearer_token("token-1"),
+            |state: crate::dashboard::DashboardState| {
+                state.with_action_auth_bearer_token("token-1")
+            },
         );
 
         let response = app
@@ -254,7 +292,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -280,7 +320,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -316,7 +358,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -349,7 +393,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -381,7 +427,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -413,7 +461,9 @@ mod tests {
         .await
         .expect("surreal mem runtime should build");
 
-        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(runtime));
+        let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+            runtime,
+        ));
         let app: Router = Router::new().add_dashboard(service);
 
         let response = app
@@ -442,5 +492,4 @@ mod tests {
         assert!(html.contains("value=\"qa_op\""));
         assert!(html.contains("No exported operations matched selected filters."));
     }
-
 }

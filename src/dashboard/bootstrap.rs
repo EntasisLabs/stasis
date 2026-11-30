@@ -218,6 +218,8 @@ fn apply_dashboard_builder_options(
     mut builder: StasisRuntimeBuilder,
     options: &DashboardBootstrapOptions,
 ) -> Result<StasisRuntimeBuilder> {
+    // The dashboard runs prompt and workflow jobs. The SDK default leaves those handlers off.
+    builder = builder.with_ai();
     if dashboard_locus_memory_enabled() {
         builder = builder.with_locus_memory();
     }

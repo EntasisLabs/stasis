@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StasisdError;
 use crate::model::{
-    StasisdDocument, StasisdEndpoint, StasisdFileDocument, StasisdMcpGateway, StasisdSchedule,
-    API_VERSION,
+    API_VERSION, StasisdDocument, StasisdEndpoint, StasisdFileDocument, StasisdMcpGateway,
+    StasisdSchedule,
 };
 
 pub fn parse_config_bytes(
@@ -21,10 +21,7 @@ pub fn parse_config_bytes(
     let file_doc: StasisdFileDocument = match ext.as_str() {
         "toml" => {
             let text = std::str::from_utf8(bytes).map_err(|err| {
-                StasisdError::Validation(format!(
-                    "{}: invalid utf-8: {err}",
-                    source_path.display()
-                ))
+                StasisdError::Validation(format!("{}: invalid utf-8: {err}", source_path.display()))
             })?;
             toml::from_str(text).map_err(|err| {
                 StasisdError::Validation(format!(
@@ -132,7 +129,10 @@ payload = { agent_id = "external-reviewer", session_id = "s1", turn_id = "t1", u
         assert_eq!(doc.endpoints.len(), 1);
         assert_eq!(doc.endpoints[0].id, "fake-external");
         assert_eq!(doc.mcp_gateways.len(), 1);
-        assert_eq!(doc.mcp_gateways[0].command.as_deref(), Some("fake-mcp-gateway"));
+        assert_eq!(
+            doc.mcp_gateways[0].command.as_deref(),
+            Some("fake-mcp-gateway")
+        );
         assert_eq!(
             doc.schedules[0]
                 .payload
@@ -157,7 +157,10 @@ schedule:
         let doc = parse_config_bytes(Path::new("agents.yaml"), yaml.as_bytes()).unwrap();
         assert_eq!(doc.schedules[0].id, "hourly");
         assert_eq!(
-            doc.schedules[0].payload.get("user_prompt").and_then(|v| v.as_str()),
+            doc.schedules[0]
+                .payload
+                .get("user_prompt")
+                .and_then(|v| v.as_str()),
             Some("hello")
         );
     }

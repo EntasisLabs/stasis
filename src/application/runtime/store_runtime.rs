@@ -280,8 +280,8 @@ where
         event: JobLifecycleEvent,
         parent_output_json: Option<String>,
     ) -> Result<()> {
-        if let Some(handler) = self.handler_for(&job.job_type)? {
-            if let Err(err) = handler
+        if let Some(handler) = self.handler_for(&job.job_type)?
+            && let Err(err) = handler
                 .on_lifecycle_committed(
                     job,
                     &event,
@@ -291,11 +291,10 @@ where
                     ),
                 )
                 .await
-            {
-                self.metrics
-                    .incr_counter(metric_keys::JOB_LIFECYCLE_HOOK_FAILURE_TOTAL, 1);
-                return Err(err);
-            }
+        {
+            self.metrics
+                .incr_counter(metric_keys::JOB_LIFECYCLE_HOOK_FAILURE_TOTAL, 1);
+            return Err(err);
         }
         settle_continuations(
             &self.continuation_store,
@@ -816,10 +815,9 @@ where
         if !matches!(
             &committed,
             Ok(CommitResult::Committed | CommitResult::AlreadyCommittedSameDigest)
-        ) {
-            if let Some(grant) = ExecutionGrant::from_job(&job) {
-                self.job_store.observe_cleanup(&grant, observation).await?;
-            }
+        ) && let Some(grant) = ExecutionGrant::from_job(&job)
+        {
+            self.job_store.observe_cleanup(&grant, observation).await?;
         }
         let committed = committed?;
         if committed == CommitResult::Committed {

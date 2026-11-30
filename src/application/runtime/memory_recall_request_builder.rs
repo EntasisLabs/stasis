@@ -75,7 +75,8 @@ pub fn build_memory_recall_request(
         .and_then(|policy| policy.include_explain)
         .unwrap_or(true);
 
-    request.fallback_policy = match memory_policy.and_then(|policy| policy.fallback_policy.clone()) {
+    request.fallback_policy = match memory_policy.and_then(|policy| policy.fallback_policy.clone())
+    {
         Some(MemoryFallbackPolicyPayload::Never) => MemoryFallbackPolicy::Never,
         Some(MemoryFallbackPolicyPayload::Always) => MemoryFallbackPolicy::Always,
         _ => MemoryFallbackPolicy::OnEmpty,

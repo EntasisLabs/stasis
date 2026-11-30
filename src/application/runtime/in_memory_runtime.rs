@@ -242,26 +242,24 @@ impl InMemoryJobStore {
         let mut publication = publication(&snapshot, outcome, now);
         // Receipt digest identifies the submitted outcome, not the native wakeup adjustment.
         publication.receipt.digest = digest;
-        if !recovery {
-            if let Some(staged) = state.staged.get(&staged_key) {
-                let mut child_ids = std::collections::HashSet::new();
-                if staged.children.iter().any(|j| {
-                    state.jobs.contains_key(&j.id)
-                        || !child_ids.insert(j.id.clone())
-                        || state.epochs.get(&j.id).copied() == Some(u64::MAX)
-                }) || staged
-                    .continuations
+        if !recovery && let Some(staged) = state.staged.get(&staged_key) {
+            let mut child_ids = std::collections::HashSet::new();
+            if staged.children.iter().any(|j| {
+                state.jobs.contains_key(&j.id)
+                    || !child_ids.insert(j.id.clone())
+                    || state.epochs.get(&j.id).copied() == Some(u64::MAX)
+            }) || staged
+                .continuations
+                .iter()
+                .any(|c| state.continuations.contains_key(&c.id))
+                || staged
+                    .events
                     .iter()
-                    .any(|c| state.continuations.contains_key(&c.id))
-                    || staged
-                        .events
-                        .iter()
-                        .any(|e| state.events.contains_key(&e.event_id))
-                {
-                    return Err(StasisError::PortFailure(
-                        "staged canonical identity conflict".into(),
-                    ));
-                }
+                    .any(|e| state.events.contains_key(&e.event_id))
+            {
+                return Err(StasisError::PortFailure(
+                    "staged canonical identity conflict".into(),
+                ));
             }
         }
         let staged = state.staged.remove(&staged_key).unwrap_or_default();
@@ -381,6 +379,50 @@ impl JobStore for InMemoryJobStore {
         state.jobs.insert(job.id.clone(), job);
         Ok(())
     }
+    async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        Ok(state
+            .jobs
+            .values()
+            .filter(|job| job.idempotency_key == key)
+            .min_by(|left, right| left.id.cmp(&right.id))
+            .cloned())
+    }
+    async fn insert_if_new_idempotency_key(&self, mut job: Job) -> Result<String> {
+        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+            return Err(StasisError::PortFailure(
+                "insert requires a new enqueued job without terminal output".into(),
+            ));
+        }
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        if let Some(existing) = state
+            .jobs
+            .values()
+            .filter(|stored| stored.idempotency_key == job.idempotency_key)
+            .min_by(|left, right| left.id.cmp(&right.id))
+        {
+            return Ok(existing.id.clone());
+        }
+        if state.jobs.contains_key(&job.id) {
+            return Err(StasisError::PortFailure("job already exists".into()));
+        }
+        let id = job.id.clone();
+        issue_incarnation(&mut state, &mut job)?;
+        job.wakeup_pending = false;
+        job.execution_epoch = 0;
+        job.version = 0;
+        state.jobs.insert(id.clone(), job);
+        Ok(id)
+    }
     async fn save(&self, mut job: Job) -> Result<()> {
         let mut state = self
             .state
@@ -481,6 +523,7 @@ impl JobStore for InMemoryJobStore {
                 message: STALE_LEASE_MESSAGE.into(),
                 execution_id: None,
                 diagnostics: None,
+                retry_after_ms: None,
             },
             true,
         )
@@ -1523,6 +1566,7 @@ mod tests {
                     message: "transient failure".to_string(),
                     execution_id: None,
                     diagnostics: None,
+                    retry_after_ms: None,
                 })
             } else {
                 Ok(JobExecutionOutcome::Success {

@@ -87,7 +87,10 @@ pub fn build_runtime_memory_diagnostics_bundle(
         .as_ref()
         .map(|value| value.valid)
         .unwrap_or(false);
-    let store_node_id = memory_store.response.as_ref().map(|value| value.node_id.clone());
+    let store_node_id = memory_store
+        .response
+        .as_ref()
+        .map(|value| value.node_id.clone());
 
     let memory_recall_section = json!({
         "attempted": memory_recall.attempted,
@@ -160,7 +163,9 @@ pub struct RuntimeDiagnosticsEnvelope {
     pub thread_id: Option<String>,
 }
 
-pub fn extract_runtime_diagnostics_envelope(diagnostics: Option<&str>) -> RuntimeDiagnosticsEnvelope {
+pub fn extract_runtime_diagnostics_envelope(
+    diagnostics: Option<&str>,
+) -> RuntimeDiagnosticsEnvelope {
     let Some(raw) = diagnostics else {
         return RuntimeDiagnosticsEnvelope::default();
     };

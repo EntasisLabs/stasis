@@ -27,7 +27,7 @@ impl MemoryTransformJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<MemoryTransformJobPayload, String> {
-        serde_json::from_str(raw).map_err(|err| {
+        crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
             format!("policy violation: invalid memory-transform payload json: {err}")
         })
     }
@@ -58,7 +58,9 @@ impl JobHandler for MemoryTransformJobHandler {
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
         let payload = match Self::parse_payload(&job.payload_ref) {
             Ok(payload) => payload,
-            Err(message) => return Ok(policy_violation_failure("stasis-memory-transform", message)),
+            Err(message) => {
+                return Ok(policy_violation_failure("stasis-memory-transform", message));
+            }
         };
 
         let request = MemoryTransformRequest {
@@ -90,7 +92,10 @@ impl JobHandler for MemoryTransformJobHandler {
                     "failed": result.failed,
                 }),
             )),
-            Err(err) => Ok(operation_failure("stasis-memory-transform", err.to_string())),
+            Err(err) => Ok(operation_failure(
+                "stasis-memory-transform",
+                err.to_string(),
+            )),
         }
     }
 }

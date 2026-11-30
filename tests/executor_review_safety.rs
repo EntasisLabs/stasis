@@ -1,4 +1,5 @@
 #![cfg(feature = "sqlite")]
+#![allow(clippy::disallowed_methods)]
 //! The retained safety regression suite through the DO transaction executor.
 include!("support/native_review_fixtures.rs");
 review_fixtures!(

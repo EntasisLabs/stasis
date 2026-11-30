@@ -120,9 +120,10 @@ impl ConcurrentPatternJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<ConcurrentPatternJobPayload, String> {
-        let payload: ConcurrentPatternJobPayload = serde_json::from_str(raw).map_err(|err| {
-            format!("policy violation: invalid concurrent-pattern payload json: {err}")
-        })?;
+        let payload: ConcurrentPatternJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid concurrent-pattern payload json: {err}")
+            })?;
 
         if payload.initial_user_prompt.trim().is_empty() {
             return Err(

@@ -3,13 +3,13 @@ name = "stasis-rs"
 version = "0.15.0"
 edition = "2024"
 rust-version = "1.94"
-description = "Durable AI orchestration framework with runtime jobs, lineage, and memory integration"
+description = "Durable background jobs and workflows for Rust"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/EntasisLabs/stasis"
 homepage = "https://github.com/EntasisLabs/stasis"
 documentation = "https://docs.rs/stasis-rs"
-keywords = ["ai", "agent", "orchestration", "runtime", "workflow"]
+keywords = ["jobs", "queue", "workflow", "scheduler", "runtime"]
 categories = ["asynchronous", "development-tools", "web-programming"]
 include = [
 	"/Cargo.toml",
@@ -135,6 +135,9 @@ otel = [
 transport-rabbitmq = ["dep:lapin"]
 transport-kafka = ["dep:rskafka"]
 transport-kafka-wasm = []
+# Registers prompt, tool-loop, agent, memory, and workflow handlers on
+# `StasisRuntimeBuilder::new`. Without this feature, call `.with_ai()`.
+ai = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

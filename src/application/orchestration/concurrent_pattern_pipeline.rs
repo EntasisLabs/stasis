@@ -12,10 +12,10 @@ use crate::application::orchestration::tool_loop_pipeline::{
     ToolCallMode, ToolInvocation, ToolLoopExecutionRequest, ToolLoopPipeline,
 };
 use crate::application::orchestration::tool_registry::ToolRegistry;
+use crate::application::runtime::chat_options_resolver::resolve_reasoning_effort;
 use crate::application::runtime::concurrent_tool_branch_memory::{
     prepare_concurrent_tool_branch, store_concurrent_tool_branch_memory,
 };
-use crate::application::runtime::chat_options_resolver::resolve_reasoning_effort;
 use crate::domain::errors::{Result, StasisError};
 use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 use crate::ports::outbound::memory::memory_context_reader::MemoryContextReader;
@@ -216,8 +216,8 @@ impl ConcurrentPatternPipeline {
                     .as_deref()
                     .map(str::to_string)
                     .unwrap_or_else(|| "unknown".to_string());
-                let resolved_memory_policy = memory_policy
-                    .or_else(|| (*shared_inputs.default_memory_policy).clone());
+                let resolved_memory_policy =
+                    memory_policy.or_else(|| (*shared_inputs.default_memory_policy).clone());
                 let memory_policy_ref = resolved_memory_policy.as_ref();
 
                 match execution_mode {
@@ -348,7 +348,8 @@ fn render_final_text(results: &[ConcurrentPatternBranchResult], merge_strategy: 
     match merge_strategy {
         "join_lines" => {
             let total_text_len: usize = results.iter().map(|branch| branch.output_text.len()).sum();
-            let mut final_text = String::with_capacity(total_text_len + results.len().saturating_sub(1));
+            let mut final_text =
+                String::with_capacity(total_text_len + results.len().saturating_sub(1));
             for (idx, branch) in results.iter().enumerate() {
                 if idx > 0 {
                     final_text.push('\n');
@@ -383,11 +384,9 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use genai::adapter::AdapterKind;
     use genai::ModelIden;
-    use genai::chat::{
-        ChatOptions, ChatRequest, ChatResponse, MessageContent, ToolCall, Usage,
-    };
+    use genai::adapter::AdapterKind;
+    use genai::chat::{ChatOptions, ChatRequest, ChatResponse, MessageContent, ToolCall, Usage};
     use serde_json::json;
 
     use super::*;
@@ -573,10 +572,7 @@ mod tests {
             "echo::Prompt branch shared input"
         );
         assert_eq!(response.branches[1].branch_id, "tool");
-        assert_eq!(
-            response.branches[1].output_text,
-            "tool branch final answer"
-        );
+        assert_eq!(response.branches[1].output_text, "tool branch final answer");
         assert_eq!(
             response.branches[1].execution_mode,
             ConcurrentBranchExecutionMode::ToolLoop

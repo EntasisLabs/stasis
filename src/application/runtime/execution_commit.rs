@@ -1,6 +1,6 @@
 //! Native execution authority. No application/resource lease participates in this boundary.
 use crate::application::runtime::in_memory_runtime::JobExecutionOutcome;
-use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, apply_retryable_failure};
+use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, apply_retryable_failure_at};
 use crate::domain::runtime::job::{Job, JobState};
 use crate::domain::runtime::job_attempt::{JobAttempt, JobAttemptOutcome};
 use crate::domain::runtime::outbox::{OutboxEvent, OutboxStatus, RuntimeEvent, RuntimeEventType};
@@ -56,8 +56,9 @@ pub fn publication(
             message,
             execution_id,
             diagnostics,
+            retry_after_ms,
         } => {
-            let dead = apply_retryable_failure(&mut job, now, message.clone());
+            let dead = apply_retryable_failure_at(&mut job, now, message.clone(), retry_after_ms);
             let lifecycle = if dead {
                 JobLifecycleEvent::DeadLettered { message }
             } else {

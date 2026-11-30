@@ -26,7 +26,7 @@ impl MemoryEvictJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<MemoryEvictJobPayload, String> {
-        serde_json::from_str(raw)
+        crate::application::runtime::typed_job::decode_typed_or_raw(raw)
             .map_err(|err| format!("policy violation: invalid memory-evict payload json: {err}"))
     }
 

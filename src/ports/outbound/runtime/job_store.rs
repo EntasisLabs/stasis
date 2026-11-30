@@ -200,6 +200,42 @@ pub trait JobStore: StoreBound {
         let _ = (receipt_cutoff, cleanup_cutoff);
         Ok((0, 0))
     }
+
+    /// Job that already owns `key`. When several rows share it, the smallest id wins.
+    async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
+        let mut found: Option<Job> = None;
+        for state in [
+            JobState::Enqueued,
+            JobState::Leased,
+            JobState::Running,
+            JobState::Succeeded,
+            JobState::Failed,
+            JobState::DeadLetter,
+            JobState::Canceled,
+        ] {
+            for job in self.list_by_state(state).await? {
+                if job.idempotency_key != key {
+                    continue;
+                }
+                let replace = found.as_ref().is_none_or(|existing| job.id < existing.id);
+                if replace {
+                    found = Some(job);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Inserts `job` when `idempotency_key` is new. A repeat returns the existing id
+    /// and does not change the stored row.
+    async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> {
+        if let Some(existing) = self.find_by_idempotency_key(&job.idempotency_key).await? {
+            return Ok(existing.id);
+        }
+        let id = job.id.clone();
+        self.insert(job).await?;
+        Ok(id)
+    }
 }
 
 }

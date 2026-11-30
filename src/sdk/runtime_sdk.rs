@@ -1,6 +1,7 @@
 use crate::application::runtime::in_memory_runtime::JobHandler;
 use crate::application::runtime::job_continuation::ContinuationBuilder;
 use crate::application::runtime::job_lifecycle::StaleRecoverReport;
+use crate::application::runtime::recurring_schedule::RecurringSchedule;
 use crate::application::runtime::runtime_factory::RuntimeBackend;
 use crate::application::runtime::runtime_factory::RuntimeComposition;
 #[cfg(feature = "surreal")]
@@ -17,6 +18,7 @@ use crate::domain::runtime::typed_contract::{StasisEvent, StasisJob};
 use crate::ports::outbound::runtime::job_store::JobStore;
 use crate::ports::outbound::runtime::outbox_store::OutboxStore;
 use crate::ports::outbound::runtime::recurring_store::RecurringStore;
+use crate::sdk::worker::Worker;
 
 /// Snapshot of high-level runtime queue, outbox, and recurring workload counts.
 #[derive(Clone, Debug, Default)]
@@ -181,9 +183,11 @@ impl RuntimeSdk {
         }
     }
 
-    /// Enqueues a typed job payload. Call `.queue(...)`, `.retry(...)`, then `.send().await`.
+    /// Enqueues a typed job payload. Call `.queue(...)`, `.delay(...)`, `.retry(...)`, then `.send().await`.
     ///
     /// Queue, priority, retry, and placement start from [`StasisJob::declaration`].
+    /// [`TypedEnqueueBuilder::idempotency_key`] returns the original job id when the key
+    /// is already stored.
     pub fn enqueue_job<T: StasisJob>(&self, payload: T) -> TypedEnqueueBuilder<T> {
         match &self.runtime {
             RuntimeComposition::InMemory(rt) => rt.enqueue_job(payload),
@@ -471,6 +475,42 @@ impl RuntimeSdk {
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => rt.watch_lease(resource).await,
         }
+    }
+
+    /// Upserts a typed cron schedule. `.await` computes the next run and hides lease fields.
+    ///
+    /// [`Self::register_recurring`] still accepts a full [`RecurringDefinition`].
+    pub fn recurring<T: StasisJob>(
+        &self,
+        id: impl Into<String>,
+        cron_expr: impl Into<String>,
+        payload: T,
+    ) -> RecurringSchedule {
+        let (clock, store) = match &self.runtime {
+            RuntimeComposition::InMemory(rt) => (
+                rt.clock(),
+                std::sync::Arc::new(rt.recurring_store.clone())
+                    as std::sync::Arc<dyn RecurringStore>,
+            ),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => (
+                rt.clock(),
+                std::sync::Arc::new(rt.recurring_store.clone())
+                    as std::sync::Arc<dyn RecurringStore>,
+            ),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => (
+                rt.clock(),
+                std::sync::Arc::new(rt.recurring_store.clone())
+                    as std::sync::Arc<dyn RecurringStore>,
+            ),
+        };
+        RecurringSchedule::new(id, cron_expr, &payload, clock, store)
+    }
+
+    /// Loop that recovers stale leases, materializes cron jobs, leases work, and publishes the outbox.
+    pub fn worker(&self) -> Worker {
+        Worker::new(self.clone())
     }
 
     /// Registers a recurring job definition.

@@ -30,7 +30,10 @@ pub fn format_memory_recall_context(nodes: &[MemoryNode]) -> Option<String> {
         })
         .collect();
 
-    Some(format!("Recalled memory context:\n\n{}", sections.join("\n\n")))
+    Some(format!(
+        "Recalled memory context:\n\n{}",
+        sections.join("\n\n")
+    ))
 }
 
 pub fn prepend_memory_recall_context(user_prompt: &str, recall: &MemoryRecallResponse) -> String {

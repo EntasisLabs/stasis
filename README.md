@@ -1,410 +1,567 @@
-
 # Stasis
 
 [![Crates.io](https://img.shields.io/crates/v/stasis-rs.svg)](https://crates.io/crates/stasis-rs)
 [![Documentation](https://docs.rs/stasis-rs/badge.svg)](https://docs.rs/stasis-rs)
 [![License](https://img.shields.io/crates/l/stasis-rs.svg)](LICENSE-MIT)
 
-<div align="center">
-    
-<img width="416" height="388" alt="image" src="https://github.com/user-attachments/assets/fd3f91cd-e248-4f8d-9b1e-14a648c99af6" />
-</div>
+Durable background jobs and workflows for Rust.
 
----
+Stasis runs **fire-and-forget**, **delayed**, **recurring**, and **chained** jobs with retries, dead letters, and a dashboard. Jobs are plain Rust structs. State lives in SQLite, SurrealDB, or memory, and the same kernel runs on Cloudflare Durable Objects.
 
-Stasis is a Rust framework for building long-running AI systems that behave like distributed applications.
+Use it for things like:
 
-It provides durable runtime orchestration, background workflows, recurring scheduling, multi-agent coordination, memory integration, and cluster-aware control plane primitives while still scaling down cleanly to simple chat-style agent execution.
+- sending emails, webhooks, and notifications
+- payment and order pipelines that must not run twice
+- nightly reports, cleanups, and syncs on a cron schedule
+- imports and exports that take minutes, not milliseconds
+- steps that wait for a person or another system to answer
+- LLM calls and agent runs that need retries and a paper trail
 
-Unlike prompt orchestration frameworks focused primarily on request/response composition, Stasis is designed for operational reliability:
-
-- durable execution    
-- queue ownership and worker coordination    
-- endpoint routing    
-- runtime observability    
-- scheduling and retries
-- typed tool contracts
-- distributed runtime control
-
-## Install
-
-The crates.io package is [`stasis-rs`](https://crates.io/crates/stasis-rs). Rust imports still use `stasis` (`use stasis::...`). The crate name `stasis` is a different project.
-
-```toml
-[dependencies]
-stasis-rs = "0.13"
-```
+## Installation
 
 ```bash
 cargo add stasis-rs
 ```
 
-Requires **Rust 1.85+** (edition 2024). Default features enable the native host bundle. Slim/WASM builds use `default-features = false`. Publish checklist: [RELEASE.md](RELEASE.md).
+The crate is published as `stasis-rs` 0.15.0 and imported as `stasis`. Requires Rust 1.94+.
 
-## Quick Start
+## Quick start
 
-```rust
-use stasis::sdk_prelude::{InvokeAgentRequest, InMemoryAgentRepository, RegisterAgentRequest, StasisSdk};
-use stasis::sdk_prelude_ext::GenaiLlmGateway;
+Define a job, register a handler, enqueue, and process it:
+
+```rust,no_run
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Serialize, Deserialize)]
+struct SendWelcomeEmail {
+    user_id: u64,
+}
+
+impl StasisJob for SendWelcomeEmail {
+    const NAME: &'static str = "send_welcome_email";
+    const VERSION: u32 = 1;
+    type Output = ();
+}
+
+struct SendWelcomeEmailHandler;
+
+#[stasis::async_trait]
+impl JobConsumer<SendWelcomeEmail> for SendWelcomeEmailHandler {
+    async fn consume(&self, job: SendWelcomeEmail, _ctx: JobContext) -> JobResult<()> {
+        println!("sending welcome email to user {}", job.user_id);
+        Ok(())
+    }
+}
 
 #[tokio::main]
-async fn main() -> stasis::domain::errors::Result<()> {
-    let repo = InMemoryAgentRepository::default();
-    let llm = GenaiLlmGateway::from_env();
-    let sdk = StasisSdk::new(repo, llm);
+async fn main() -> Result<()> {
+    let stasis = RuntimeSdk::sqlite_file("./stasis.sqlite").await?;
+    stasis.register_consumer(SendWelcomeEmailHandler)?;
 
-    sdk.register_agent(RegisterAgentRequest {
-        id: "planner".into(),
-        name: "Planner".into(),
-        system_prompt: "Break tasks into steps".into(),
-    })
-    .await?;
-
-    let out = sdk
-        .invoke_agent(InvokeAgentRequest {
-            agent_id: "planner".into(),
-            user_prompt: "Plan a sprint kickoff".into(),
-        })
+    stasis
+        .enqueue_job(SendWelcomeEmail { user_id: 42 })
+        .send()
         .await?;
 
-    println!("{}", out.completion);
+    while stasis.process_once("default", "worker-1").await?.is_some() {}
     Ok(())
 }
 ```
 
-In this example:
+The job is written to `stasis.sqlite` before `send()` returns, so it survives a crash or restart. Add `serde` and `tokio` to your dependencies. `#[stasis::async_trait]` comes from this crate.
 
-- Agents are stored in-memory.
-- Prompt execution uses the configured provider gateway from environment variables.
-- Runtime state is local and ephemeral.
-- No external infrastructure is required.
-- This is `StasisSdk`-only mode (the simplest operating model).
+## Usage
 
-For a deterministic local smoke test (no provider dependency), use [examples/simple_agent.rs](examples/simple_agent.rs).
+The snippets below assume `use stasis::prelude::*;` and `std::time::Duration`.
 
-Prelude tiers:
+### Fire-and-forget
 
-- `stasis::prelude`: minimal, stable default imports.
-- `stasis::prelude_ext`: extended runtime/memory/control-plane imports.
-- `stasis::sdk_prelude`: minimal SDK-first imports for app code.
-
-To use a real provider via `genai`, set a provider key (for example `OPENAI_API_KEY`) and optionally configure model/provider routing:
-
-```bash
-export STASIS_LLM_PROVIDER=openai
-export STASIS_LLM_MODEL=gpt-4o-mini
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct SendWelcomeEmail { user_id: u64 }
+# impl StasisJob for SendWelcomeEmail {
+#     const NAME: &'static str = "send_welcome_email";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+stasis
+    .enqueue_job(SendWelcomeEmail { user_id: 42 })
+    .send()
+    .await?;
+# Ok(())
+# }
 ```
 
-Or copy `.env.example` to `.env` and call `stasis::config_prelude::bootstrap()` at process start (the dashboard does this automatically). See [docs-book/src/environment-configuration.md](docs-book/src/environment-configuration.md) for Vault/file secret mounts.
+### Delayed
 
-You can also set a Stasis-scoped fallback key:
-
-```bash
-export STASIS_LLM_API_KEY=...
+```rust,no_run
+# use std::time::Duration;
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct SendWelcomeEmail { user_id: u64 }
+# impl StasisJob for SendWelcomeEmail {
+#     const NAME: &'static str = "send_welcome_email";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+stasis
+    .enqueue_job(SendWelcomeEmail { user_id: 42 })
+    .delay(Duration::from_secs(30 * 60))
+    .send()
+    .await?;
+# Ok(())
+# }
 ```
 
-Provider-specific overrides are supported:
+`.scheduled_at(Utc::now() + chrono::Duration::minutes(30))` sets an absolute time. Whichever of `.delay` or `.scheduled_at` you call last is the schedule `send` uses. Due times are read from the runtime clock.
 
-- `STASIS_OPENAI_API_KEY`
-- `STASIS_ANTHROPIC_API_KEY`
-- `STASIS_OLLAMA_API_KEY`
+### Recurring
 
-Runtime examples are available in [examples](examples).
+Cron expressions have a seconds field and run in the time zone you give. The call upserts: a second registration with the same id replaces the schedule and keeps the last run.
 
-### Feature flags and WASM profile
-
-Default features enable the native host bundle (`native`: dashboard, Surreal, genai, Grapheme host, dotenv/file secrets). That is the same graph `cargo add stasis-rs` always pulled when `default = []` was a no-op.
-
-| Profile | Command | What you get |
-| --- | --- | --- |
-| Native (default) | `cargo check --workspace` | Dashboard, SurrealKV/WS/mem, genai, Grapheme host, `stasisd` |
-| Slim kernel | `cargo check -p stasis-rs --no-default-features` | In-memory runtime, ports, `StasisSdk` / `RuntimeSdk` without native process hosts |
-| WASM guest | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features` | Same slim kernel on `wasm32-unknown-unknown` |
-| WASM smoke | `cargo test -p stasis-rs --target wasm32-unknown-unknown --no-default-features --test wasm_kernel_smoke` | In-memory `StasisSdk` register/invoke, one typed job, and Locus store/recall |
-| WASM + OpenAI HTTP | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features --features llm-openai-http` | Same slim kernel plus `OpenAiHttpGateway` (`fetch` → OpenAI-spec `/v1/chat/completions`) |
-| WASM HTTP adapters | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features --features http-wasm` | Webhook + cluster forwarder over `fetch` |
-| WASM Surreal WS | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features --features surreal-ws` | Remote `wss://` job runtime (no SurrealKV) |
-| WASM Locus persist | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features --features locus-persist` | IndexedDB / remote WS memory via `locus-surreal-adapter` |
-| WASM bindings | `cargo check -p stasis-wasm --target wasm32-unknown-unknown` | `wasm-bindgen` in-memory client (`stasis-wasm`) |
-| WASM Durable Object SQLite | `examples/cloudflare-durable-object` | Jobs, leases, attempts, inbound keys, and Grapheme graph state in `ctx.storage.sql` |
-| WASM + Grapheme guest | `cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features --features llm-openai-http,grapheme` | Tool-loop + `grapheme-wasm` 0.7.2 in-guest engine |
-| WASM npm package | `npm --prefix stasis-wasm run build && npm --prefix stasis-wasm test && npm --prefix stasis-wasm run pack:dry` | Node/bundler package with TypeScript types (`stasis-wasm@0.15.0`; publish with `./scripts/publish-npm.sh`) |
-
-WASM does **not** include `stasisd`, the Axum dashboard, SurrealKV, genai's native TLS client, or the Grapheme **host** SDK. Enable `grapheme` (without `grapheme-host`) to run workflows through `grapheme-wasm` 0.7.2. Inject `LlmGateway` (`MockLlmGateway` or `OpenAiHttpGateway`) and use `RuntimeBackend::InMemory` (or `RuntimeSdk::surreal_ws` with `--features surreal-ws`). See [ADR-0009](docs/adr/ADR-0009-wasm-target-profile.md) and [the WASM phase plan](docs/design/wasm-target-phase-plan.md). Browser cookbook: [embed Stasis in a browser host](docs-book/src/cookbook/embed-stasis-browser-host.md).
-
-This is **Stasis *is* Wasm** (the kernel as a guest). Grapheme Stage B (Stasis *hosts* Wasm artifacts) is a separate track.
-
-Browser/edge hosts can call a real model with the OpenAI Chat Completions spec (no `genai`):
-
-```rust
-use stasis::sdk_prelude::{
-    InvokeAgentRequest, InMemoryAgentRepository, RegisterAgentRequest, StasisSdk,
-};
-use stasis::sdk_prelude_ext::OpenAiHttpGateway;
-
-let llm = OpenAiHttpGateway::new(api_key, "gpt-4o-mini")
-    .with_base_url("https://api.openai.com/v1"); // or Groq / OpenRouter / Ollama /v1
-let sdk = StasisSdk::new(InMemoryAgentRepository::default(), llm);
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct BuildDailyReport { team: String }
+# impl StasisJob for BuildDailyReport {
+#     const NAME: &'static str = "build_daily_report";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+stasis
+    .recurring(
+        "daily-report",
+        "0 0 9 * * Mon-Fri *",
+        BuildDailyReport { team: "ops".into() },
+    )
+    .timezone("America/Phoenix")
+    .await?;
+# Ok(())
+# }
 ```
 
-Keys: `STASIS_OPENAI_API_KEY` / `OPENAI_API_KEY` / `STASIS_LLM_API_KEY`. Browser WASM usually has no process env — pass the key from the host. CORS still applies in the browser; many hosts proxy `/v1`.
+`register_recurring` still accepts a full `RecurringDefinition` when you need the lower-level fields.
 
-### Tool Macro (Signature-Driven)
+### Continuations
 
-`StasisTool` can be generated from a typed async function using `#[stasis_tool(...)]`:
+Run a job after another one finishes. The child can read the parent's output.
 
-```rust
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use stasis::domain::errors::Result;
-use stasis::stasis_tool;
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-struct SearchInput {
-    query: String,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-struct SearchOutput {
-    summary: String,
-}
-
-#[stasis_tool(
-    name = "search_docs",
-    description = "Searches internal docs",
-    output_schema = true
-)]
-async fn search_docs(input: SearchInput) -> Result<SearchOutput> {
-    Ok(SearchOutput {
-        summary: format!("query={}", input.query),
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct ChargeCard { order_id: String, cents: u64 }
+# impl StasisJob for ChargeCard {
+#     const NAME: &'static str = "charge_card";
+#     const VERSION: u32 = 1;
+#     type Output = String;
+# }
+# #[derive(Serialize, Deserialize)]
+# struct SendReceipt { order_id: String }
+# impl StasisJob for SendReceipt {
+#     const NAME: &'static str = "send_receipt";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# #[derive(Serialize, Deserialize)]
+# struct NotifySupport { order_id: String }
+# impl StasisJob for NotifySupport {
+#     const NAME: &'static str = "notify_support";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+let charge = stasis
+    .enqueue_job(ChargeCard {
+        order_id: "order-7".into(),
+        cents: 4200,
     })
+    .send()
+    .await?;
+
+stasis
+    .continue_with(charge.as_str(), SendReceipt { order_id: "order-7".into() })
+    .send()
+    .await?;
+
+stasis
+    .continue_with(charge.as_str(), NotifySupport { order_id: "order-7".into() })
+    .trigger(ContinuationTrigger::Failed)
+    .send()
+    .await?;
+# Ok(())
+# }
+```
+
+A handler can also chain the next step itself with `ctx.continue_with(...)`, or start an independent job with `ctx.enqueue(...)`.
+
+### Retries and dead letters
+
+Each job type declares its queue and retry policy. Callers can override them per enqueue.
+
+```rust,no_run
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Serialize, Deserialize)]
+struct ChargeCard {
+    order_id: String,
+    cents: u64,
 }
 
-// Generated symbols:
-// - struct SearchDocsTool;
-// - fn search_docs_tool() -> SearchDocsTool;
+impl StasisJob for ChargeCard {
+    const NAME: &'static str = "charge_card";
+    const VERSION: u32 = 1;
+    type Output = String;
+
+    fn declaration() -> JobDeclaration {
+        JobDeclaration::default()
+            .queue("payments")
+            .retry(RetryPolicy {
+                max_attempts: 5,
+                backoff: BackoffPolicy {
+                    base_delay_seconds: 10,
+                    max_delay_seconds: 600,
+                },
+            })
+    }
+}
+
+struct ChargeHandler;
+
+#[stasis::async_trait]
+impl JobConsumer<ChargeCard> for ChargeHandler {
+    async fn consume(&self, job: ChargeCard, _ctx: JobContext) -> JobResult<String> {
+        if job.cents == 0 {
+            return Err(JobConsumeError::Fatal("nothing to charge".into()));
+        }
+        Err(JobConsumeError::retry_after(
+            std::time::Duration::from_secs(15),
+            "gateway busy",
+        ))
+    }
+}
+
+fn main() {}
 ```
 
-This avoids repetitive manual trait implementations while preserving strict JSON-schema-based validation.
+Return `Err(JobConsumeError::Retry { after: None, message })` to retry with the job's backoff. Set `after` to wait a specific duration. The attempt still counts. Return `JobConsumeError::Fatal` to stop and dead-letter the job now. `From<anyhow::Error>` is implemented, so `?` on an `anyhow` error retries.
 
-Macro contract:
+Jobs that run out of attempts land in the dead-letter state. Send one back with `stasis.replay_dead_letter(&job_id)`.
 
-- Function must be `async` and take exactly one typed input argument.
-- Return type must be `Result<OutputType>`.
-- Input type must implement `Deserialize + JsonSchema`.
-- Output type must implement `Serialize`.
-- When `output_schema = true`, output type must also implement `JsonSchema`.
+### Waiting for a signal
 
-Production-focused entry points:
+A job can wait for an event without holding a worker. It resumes when the signal arrives or the timeout passes.
 
-- [examples/simple_agent_production.rs](examples/simple_agent_production.rs): minimal real-provider invocation.
-- [examples/agentic_workflows_production.rs](examples/agentic_workflows_production.rs): full workflow set with `STASIS_EXAMPLE_TEAM_PROFILE` (`all|sre|product|support`), `STASIS_EXAMPLE_RUNTIME_BACKEND` (`in-memory|surreal-mem|surreal-ws|surreal-kv`), and `STASIS_EXAMPLE_DRY_RUN=1` for provider-safe smoke runs.
-- [examples/runtime_backends_profiles.rs](examples/runtime_backends_profiles.rs): backend profile bootstrap for in-memory, Surreal websocket, and Surreal KV modes.
-- [examples/team_role_workflows.rs](examples/team_role_workflows.rs): role-specific scenario packs for SRE incident, product planning, and support triage loops.
+```rust,no_run
+# use std::time::Duration;
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct ShipOrder { order_id: String }
+# impl StasisJob for ShipOrder {
+#     const NAME: &'static str = "ship_order";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# #[derive(Serialize, Deserialize)]
+# struct OrderApproved { approver: String }
+# impl StasisEvent for OrderApproved {
+#     const NAME: &'static str = "order_approved";
+#     const VERSION: u32 = 1;
+# }
+# async fn ship(_: &str, _: &str) -> JobResult<()> { Ok(()) }
+# struct Handler;
+# #[stasis::async_trait]
+# impl JobConsumer<ShipOrder> for Handler {
+async fn consume(&self, job: ShipOrder, ctx: JobContext) -> JobResult<()> {
+    let approval = ctx
+        .wait_for::<OrderApproved>()
+        .correlated_by(&job.order_id)
+        .timeout(Duration::from_secs(24 * 60 * 60))
+        .await?;
+    ship(&job.order_id, &approval.approver).await
+}
+# }
+```
 
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct OrderApproved { approver: String }
+# impl StasisEvent for OrderApproved {
+#     const NAME: &'static str = "order_approved";
+#     const VERSION: u32 = 1;
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+stasis
+    .signal("order-7", OrderApproved { approver: "dana".into() })
+    .await?;
+# Ok(())
+# }
+```
 
-## Embedded Dashboard
+The handler runs again from the top when it resumes, so keep the work before `wait_for` idempotent.
 
-You can embed the dashboard into your existing Axum app behind an optional feature flag.
+### Idempotent intake
 
-### Main View
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/b1a083f5-79b9-4a7b-ae4b-70310da81840" />
+`enqueue_job(...).idempotency_key(key)` stores the key on the job. A second `send` with the same key returns the original job id and leaves that row unchanged. The key is global across job types.
 
-### Grapheme Workflow Builder
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/e74345fc-cbf3-4c4e-80cb-6f0a5b779c25" />
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct ChargeCard { order_id: String, cents: u64 }
+# impl StasisJob for ChargeCard {
+#     const NAME: &'static str = "charge_card";
+#     const VERSION: u32 = 1;
+#     type Output = String;
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+let first = stasis
+    .enqueue_job(ChargeCard { order_id: "order-7".into(), cents: 4200 })
+    .idempotency_key("stripe:evt_123")
+    .send()
+    .await?;
+let repeat = stasis
+    .enqueue_job(ChargeCard { order_id: "order-7".into(), cents: 4200 })
+    .idempotency_key("stripe:evt_123")
+    .send()
+    .await?;
+assert_eq!(first, repeat);
+# Ok(())
+# }
+```
 
-### Job Scheduler
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/38fd383b-874f-4ecf-a40c-866dda5c6ea6" />
+Jobs that arrive from outside (a webhook, a Kafka record, a queue delivery) can also be accepted through the inbound API. A repeat delivery returns the original job.
 
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct ChargeCard { order_id: String, cents: u64 }
+# impl StasisJob for ChargeCard {
+#     const NAME: &'static str = "charge_card";
+#     const VERSION: u32 = 1;
+#     type Output = String;
+# }
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+let accepted = stasis
+    .accept_inbound_job(
+        InboundProtocol::HttpWebhook,
+        "stripe:evt_123",
+        ChargeCard { order_id: "order-7".into(), cents: 4200 },
+    )
+    .await?;
+let _ = accepted.disposition; // Accepted the first time, Duplicate after that.
+# Ok(())
+# }
+```
 
-Enable feature:
+### Leases and fencing tokens
+
+Take an exclusive, expiring lease on any resource. The fencing token lets a downstream write reject a holder whose lease has already moved on.
+
+```rust,no_run
+# use std::time::Duration;
+# use stasis::prelude::*;
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+let lease = stasis
+    .acquire_lease("ledger:2026-11", "worker-1", Duration::from_secs(30))
+    .await?;
+assert!(stasis.validate_fence("ledger:2026-11", lease.fencing_token).await?);
+# Ok(())
+# }
+```
+
+### Cancel, progress, and lifecycle hooks
+
+`stasis.cancel(&job_id)` cancels a queued, waiting, or running job. A running handler sees the cancel through `ctx.is_cancelled()`. Inside a handler, `ctx.heartbeat()` extends the lease and `ctx.progress(...)` records progress. Implement `JobConsumer::on_lifecycle` to react when a job succeeds, retries, defers, is canceled, or is dead-lettered.
+
+## Running workers
+
+A worker is a loop over the runtime. Run it in your web server, a separate binary, or both.
+
+```rust,no_run
+# use stasis::prelude::*;
+# async fn demo() -> Result<()> {
+# let stasis = RuntimeSdk::in_memory().await?;
+let worker = stasis
+    .worker()
+    .queues(["default", "payments"])
+    .concurrency(4);
+let handle = worker.handle();
+let running = worker.run();
+// handle.shutdown() finishes the current job, then `running` returns.
+# handle.shutdown();
+running.await?;
+# Ok(())
+# }
+```
+
+Each pass recovers leases whose worker died, enqueues due cron jobs, leases one job per queue, and publishes the outbox. When a pass finds nothing, the loop sleeps for the idle backoff (one second unless you set `.idle_backoff`). Due times come from the clock the runtime was built with.
+
+Each job is leased to one worker at a time. `heartbeat` extends the lease, and a job whose lease expires is recovered as a retry.
+
+The same steps are still available one call at a time: `recover_stale`, `materialize_recurring_now`, `process_once`, and `publish_pending_events`.
+
+## Storage
+
+| Backend | Constructor | Feature |
+| --- | --- | --- |
+| SQLite file | `RuntimeSdk::sqlite_file("./stasis.sqlite")` | `sqlite` (default) |
+| SQLite in memory | `RuntimeSdk::sqlite_memory()` | `sqlite` (default) |
+| SurrealDB embedded (SurrealKV) | `RuntimeSdk::surreal_kv(path, ns, db)` | `surreal-native` (default) |
+| SurrealDB remote | `RuntimeSdk::surreal_ws(endpoint, ns, db)` | `surreal-ws` |
+| In memory | `RuntimeSdk::in_memory()` | always |
+| Cloudflare Durable Objects | see [the Workers example](examples/cloudflare-durable-object) | `--no-default-features` on `wasm32` |
+
+Every backend runs the same job engine, so code written against one runs on the others. For full control over wiring, start from `StasisRuntimeBuilder::new(RuntimeBackend::...)`.
+
+## Events and transports
+
+Handlers publish typed events with `ctx.publish(event)`. Events are stored in an outbox and delivered with retries by `publish_pending_events`.
+
+| Transport | Feature |
+| --- | --- |
+| HTTP webhook | default |
+| TCP | default |
+| Kafka | `transport-kafka` |
+| RabbitMQ | `transport-rabbitmq` |
+
+See [endpoint routing](docs-book/src/control-plane-endpoint-routing.md).
+
+## Dashboard
+
+<img width="1920" height="1080" alt="Stasis dashboard main view" src="https://github.com/user-attachments/assets/b1a083f5-79b9-4a7b-ae4b-70310da81840" />
+
+Stasis ships a dashboard for queues, jobs, attempts, recurring schedules, and dead letters. Run it standalone:
 
 ```bash
-cargo add stasis-rs --features dashboard-embedded
+cargo run --bin stasis_dashboard
 ```
 
-Mount dashboard routes in your app code:
+Or mount it in an existing Axum app with the `dashboard-embedded` feature:
 
-```rust
+```rust,no_run
+# #[cfg(feature = "dashboard-embedded")]
+# mod mount_demo {
 use std::sync::Arc;
 
 use axum::Router;
 use stasis::dashboard::{DashboardRouterExt, RuntimeDashboardQueryService};
-
-fn app(service: Arc<RuntimeDashboardQueryService>) -> Router {
-    Router::new().add_dashboard_with(service, |state| {
-        state
-            .with_action_auth_bearer_token("replace-me")
-            .with_action_required_role("scheduler.admin")
-    })
-}
-```
-
-The standalone `stasis_dashboard` binary remains available for separate operations workflows.
-
-Dashboard runtime backend selection (for `stasis_dashboard`):
-
-- `STASIS_DASHBOARD_RUNTIME_BACKEND=in-memory|sqlite|sqlite-memory|surreal-mem|surreal-ws|surreal-kv`
-- `STASIS_SQLITE_PATH` (file path for `sqlite` / `sqlite-file`; default `./stasis.sqlite`)
-- `STASIS_DASHBOARD_SURREAL_NAMESPACE` (default: `stasis`)
-- `STASIS_DASHBOARD_SURREAL_DATABASE` (default: `runtime`)
-- `STASIS_DASHBOARD_SURREAL_USERNAME` / `STASIS_DASHBOARD_SURREAL_PASSWORD` (optional; root sign-in for remote Surreal backends)
-- `STASIS_DASHBOARD_SURREAL_ENDPOINT` (required for `surreal-ws`)
-- `STASIS_DASHBOARD_SURREAL_KV_PATH` (required for `surreal-kv`)
-
-Demo seeding remains opt-in and only applies to in-memory mode:
-
-- `STASIS_DASHBOARD_DEMO_SEED=true`
-
-
-## Why Stasis?
-
-Most AI frameworks optimize for prompt composition. Stasis optimizes for production runtime behavior:
-
-- Durable execution across backend choices.
-- Orchestration reliability with explicit queues, workers, and policies.
-- Runtime observability and operational diagnostics.
-- Cluster coordination and endpoint routing support.
-- Typed tool contracts with schema-aware invocation.
-- Built-In WASM Compatible Workflow Engine with no code builder. Powered by [Grapheme](https://github.com/EntasisLabs/grapheme) 
-- Memory-aware workflows with recall, find, graph, store, evict, aggregate, transform, and rollup paths. Powered by [Locus](https://github.com/EntasisLabs/locus)
-
-## Architecture
-
-- `domain`: Runtime models, policies, events, and error contracts.
-- `application`: Use-cases, orchestration pipelines, and runtime handlers.
-- `ports`: Stable inbound/outbound interfaces.
-- `infrastructure`: Adapters for in-memory, SurrealDB, networking, and providers.
-- `sdk`: Consumer-facing facades (`StasisSdk`, `RuntimeSdk`, `ControlPlaneSdk`).
-
-### Layout
-
-```text
-Client App
-    |
-    v
-StasisSdk / RuntimeSdk / ControlPlaneSdk
-    |
-    v
-Application Runtime + Orchestration
-    |
-    v
-Ports
-    |
-    v
-Infrastructure Adapters (LLM, memory, storage, transport, workflow engine)
-    |
-    v
-Providers / Surreal Backends / Cluster Integrations
-```
-
-### Process Flow
-
-```text
-Request/Trigger
-      ↓
-Workflow Runtime
-      ↓
-Durable Job Queue
-      ↓
-Workers / Agents
-      ↓
-Memory + Tool + LLM Adapters
-```
-
-## SDK Surface
-
-- `StasisSdk`: agent registration and prompt invocation flows.
-- `RuntimeSdk`: enqueue, process, publish, recurring materialization, runtime stats, plus `cancel` / `fail` / `delete` / `recover_stale` / `replay_dead_letter`.
-- `ControlPlaneSdk`: endpoint and cluster coordination commands.
-
-## When To Use Which SDK
-
-Use this as a practical selection guide:
-
-- `StasisSdk`:
-    - Best for chat-style assistants, lightweight copilots, and direct request/response flows.
-    - Start here when you do not need background workers, scheduling, or queue durability.
-- `RuntimeSdk`:
-    - Add when work must run asynchronously, survive retries/failures, or execute on schedules.
-    - Use for workflow pipelines, outbox delivery, and operational runtime visibility.
-- `ControlPlaneSdk`:
-    - Add when orchestration is distributed across nodes/endpoints and needs coordination commands.
-    - Use for endpoint routing, cluster ownership, and control-plane driven operations.
-
-Typical adoption path:
-
-1. Start with `StasisSdk` for simple chat and agent prompts.
-2. Add `RuntimeSdk` when workloads become asynchronous or policy-driven.
-3. Add `ControlPlaneSdk` when operating multi-node or cluster-aware deployments.
-
-## Runtime Capabilities
-
-- Durable backend options for queue/thread state (`sqlite`, `surreal-ws`, `surreal-kv`), with `in-memory` and `sqlite-memory` for local runs.
-
-```rust
 use stasis::prelude::*;
 
-let runtime = StasisRuntimeBuilder::new(RuntimeBackend::sqlite_file("./stasis.sqlite"))
-    .build()
-    .await?;
+async fn mount(stasis: RuntimeSdk, token: &str) -> Result<()> {
+    let service = Arc::new(RuntimeDashboardQueryService::from_runtime_composition(
+        stasis.runtime().clone(),
+    ));
+    let app = Router::new().add_dashboard_with(service, |state| {
+        state
+            .with_action_auth_bearer_token(token)
+            .with_action_required_role("scheduler.admin")
+    });
+    let _ = app;
+    Ok(())
+}
+# }
+# fn main() {}
 ```
 
-`RuntimeBackend::sqlite_memory()` uses a private in-process database. The `sqlite` cargo feature is part of `native`. In-memory, Surreal, and SQLite runtimes share one `StoreRuntime`; each backend only supplies store adapters. Schema SQL lives in `src/infrastructure/sqlite/schema.rs`. A Cloudflare Worker reuses that DDL and the same engine without rusqlite: see [Workers Durable Object SQLite](docs-book/src/workers-durable-sqlite.md) and `examples/cloudflare-durable-object`.
+See the [dashboard guide](docs-book/src/dashboard-operations-guide.md).
+
+## AI jobs
+
+LLM prompts, tool loops, and agent turns are built-in job types. They use the same queues, retries, and history as any other job. `PromptJobPayload` implements `StasisJob`, so `enqueue_job` accepts it. The handlers are off until you opt in:
+
+```rust,no_run
+use stasis::application::orchestration::runtime_job_payloads::PromptJobPayload;
+use stasis::prelude::*;
+
+# async fn demo() -> Result<()> {
+let stasis = RuntimeSdk::from_builder(
+    StasisRuntimeBuilder::new(RuntimeBackend::sqlite_file("./stasis.sqlite")).with_ai(),
+)
+.await?;
+
+stasis
+    .enqueue_job(PromptJobPayload {
+        user_prompt: "Summarize ticket #42 for the on-call engineer.".into(),
+        system_prompt: Some("You are a concise support lead.".into()),
+        policy_profile: None,
+        model_hint: None,
+        reasoning_effort: None,
+        memory_policy: None,
+    })
+    .send()
+    .await?;
+# Ok(())
+# }
+```
+
+The `ai` feature turns those handlers on for every `StasisRuntimeBuilder::new`. Providers are configured from the environment (`STASIS_LLM_PROVIDER`, `STASIS_LLM_MODEL`, and the provider's API key). Typed tools come from `#[stasis_tool]`. See [LLM providers](docs-book/src/llm-providers.md), [the tool macro](docs-book/src/stasis-tool-macro.md), and [orchestration patterns](docs-book/src/orchestration-patterns.md).
+
+`RuntimeWorkflowJobBuilder::for_prompt` still builds the same job as a `NewJob` for callers that already use it.
+
+## More
+
+- **Workflows**: run [Grapheme](https://github.com/EntasisLabs/grapheme) graphs as jobs, with a visual builder in the dashboard. [Guide](docs-book/src/grapheme-workflow-handlers.md)
+- **Memory**: store and recall context through [Locus](https://github.com/EntasisLabs/locus). [Guide](docs-book/src/memory-operations.md)
+- **Clusters**: node heartbeats, queue ownership, coordinator failover, and signed job hand-off between nodes. [Guide](docs-book/src/control-plane-endpoint-routing.md)
+- **WebAssembly**: the kernel builds for `wasm32-unknown-unknown`, with an npm package in [`stasis-wasm`](stasis-wasm). [Browser guide](docs-book/src/cookbook/embed-stasis-browser-host.md), [Durable Objects guide](docs-book/src/workers-durable-sqlite.md)
+- **OpenTelemetry**: traces and metrics behind the `otel` feature. [Guide](docs-book/src/opentelemetry.md)
+- **stasisd**: declare recurring schedules in TOML or YAML and let a daemon reconcile them. [Guide](docs-book/src/stasisd.md)
+
+## Feature flags
+
+| Feature | What it adds |
+| --- | --- |
+| `native` (default) | `sqlite`, `surreal-native`, `dashboard`, `llm-genai`, `grapheme-host`, `env-fs` |
+| `ai` | Registers prompt, tool-loop, agent, memory, orchestration, and workflow handlers from `StasisRuntimeBuilder::new` |
+| `sqlite` | SQLite storage |
+| `surreal-native` / `surreal-ws` | SurrealDB embedded and remote / remote only |
+| `dashboard` | The `stasis_dashboard` binary |
+| `dashboard-embedded` | `add_dashboard_with` for mounting the dashboard in your Axum router |
+| `llm-genai` / `llm-openai-http` | LLM jobs through `genai` / any OpenAI-compatible HTTP API (works on wasm) |
+| `grapheme` / `grapheme-host` | Grapheme workflows in-process (wasm-safe) / with the native host SDK |
+| `transport-kafka`, `transport-rabbitmq` | Kafka and RabbitMQ delivery |
+| `otel` | OpenTelemetry export |
+
+For a small build, use `default-features = false` and add only what you need. `--no-default-features` is also the `wasm32` profile.
+
+## How Stasis is tested
+
+Besides unit and backend parity tests, Stasis runs a deterministic simulation suite ([`stasis-sim`](stasis-sim)). A seed generates a script of enqueues, workers, retries, and clock jumps, runs it on the in-memory, SQLite, and Durable Object stores with a simulated clock, and checks that all three end in the same state. Every pull request runs a fixed seed set, and a nightly job runs a few hundred more. Any failure replays from its seed:
 
 ```bash
-npm --prefix stasis-wasm run build
-cd examples/cloudflare-durable-object && npx wrangler dev
+DST_SEED=1234 cargo test -p stasis-sim
 ```
-
-The example enqueues a job by idempotency key, processes it through `StoreRuntime`, rebuilds the kernel after an eviction, and returns the original job when the same key is posted again. Jobs, fenced leases, heartbeats, attempts, and inbound keys are SQLite stores. Recurring jobs, the outbox, durable waits, and continuations are in-memory fillers. Grapheme workflow state is stored beside the engine. Identity memory is not on this backend.
-- Typed job consumers (`StasisJob` / `JobConsumer` / `JobContext`) with `enqueue_job` builders. `StasisJob::declaration` supplies queue, retry, priority, and placement; `continue_with` runs a child after the parent succeeds, fails, or is canceled. Raw `NewJob` still works.
-- Inbound job triggers (`accept_inbound_json` / `accept_inbound_job`) so a webhook, TCP line, Kafka record, or RabbitMQ delivery can enqueue a job. Duplicate idempotency keys return the original job.
-- Durable `wait_for` / `signal` correlation and cooperative `cancel` for in-flight or deferred jobs.
-- Lifecycle hooks (`JobConsumer::on_lifecycle`) so app statuses such as pending/finishing can roll back on defer, retry, cancel, or dead-letter:
-
-```rust
-async fn on_lifecycle(&self, job: &Job, event: &JobLifecycleEvent) -> Result<()> {
-    match event {
-        JobLifecycleEvent::Succeeded => mark_done(job),
-        JobLifecycleEvent::Deferred { .. } | JobLifecycleEvent::RetryScheduled { .. } => revert_pending(job),
-        JobLifecycleEvent::Canceled { .. } | JobLifecycleEvent::DeadLettered { .. } => fail_card(job),
-    }
-}
-```
-- Stale `Leased`/`Running` recovery as retryable failure; heartbeat extends the job lease.
-- Fenced resource leases (`acquire_lease`, fencing tokens, `force_acquire_lease`).
-- Retry and failure-policy aware job execution with bounded attempts.
-- Recurring schedule materialization and worker-driven queue processing.
-- Outbox publication workflows for delivery and endpoint diagnostics.
-- Runtime stats snapshots for enqueued/running/succeeded/failed/dead-letter visibility.
-- Cluster/control-plane primitives for node and endpoint coordination.
-
 
 ## Documentation
 
-- Docs index: [docs/README.md](docs/README.md)
-- Runtime design: [docs/design/job-runtime-design.md](docs/design/job-runtime-design.md)
-- Architecture overview: [docs/architecture/overview.md](docs/architecture/overview.md)
-- ADR index: [docs/adr/README.md](docs/adr/README.md)
+- [Getting started](docs-book/src/getting-started.md)
+- [Book](docs-book/src/SUMMARY.md) (`mdbook serve docs-book --open`)
+- [API reference](https://docs.rs/stasis-rs)
+- [Examples](examples)
+- [Changelog](CHANGELOG.md)
 
-## mdBook
+## License
 
-- Book root: [docs-book](docs-book)
-- Table of contents: [docs-book/src/SUMMARY.md](docs-book/src/SUMMARY.md)
-
-Build locally:
-
-```bash
-mdbook build docs-book
-```
-
-Serve locally:
-
-```bash
-mdbook serve docs-book --open
-```
-
-## Codebase Health Analysis Provided by ACC
-<img width="1854" height="838" alt="image" src="https://github.com/user-attachments/assets/d8e74f74-d5f8-4b25-b327-7aa415d0b847" />
-
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

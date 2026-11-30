@@ -1,5 +1,5 @@
 use stasis::sdk_prelude::{
-    InvokeAgentRequest, InMemoryAgentRepository, MockLlmGateway, RegisterAgentRequest, StasisSdk,
+    InMemoryAgentRepository, InvokeAgentRequest, MockLlmGateway, RegisterAgentRequest, StasisSdk,
 };
 
 #[tokio::main]

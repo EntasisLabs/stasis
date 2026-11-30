@@ -172,10 +172,10 @@ async fn chat_completions(
     let mut response = Response::new(bytes.into());
     *response.status_mut() = status;
     let dest = response.headers_mut();
-    if let Some(content_type) = upstream_headers.get(reqwest::header::CONTENT_TYPE) {
-        if let Ok(value) = HeaderValue::from_bytes(content_type.as_bytes()) {
-            dest.insert(axum::http::header::CONTENT_TYPE, value);
-        }
+    if let Some(content_type) = upstream_headers.get(reqwest::header::CONTENT_TYPE)
+        && let Ok(value) = HeaderValue::from_bytes(content_type.as_bytes())
+    {
+        dest.insert(axum::http::header::CONTENT_TYPE, value);
     }
     Ok(response)
 }

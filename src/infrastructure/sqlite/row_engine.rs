@@ -115,6 +115,7 @@ pub(crate) enum Scope {
         now_ns: i64,
     },
     RecurringAll,
+    Idempotency(String),
     LifecyclePending,
     LifecycleKey(String),
     Receipt {
@@ -416,6 +417,18 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
             for row in rows {
                 put_recurring(&mut snap, row.text(0)?)?;
             }
+        }
+        Scope::Idempotency(key) => {
+            let needle = format!(
+                "\"idempotency_key\":{}",
+                serde_json::to_string(key).map_err(|error| err(error.to_string()))?
+            );
+            load_jobs_where(
+                io,
+                &mut snap,
+                "instr(payload, ?1) > 0",
+                &[SqlValue::text(&needle)],
+            )?;
         }
         Scope::LifecyclePending => {
             let rows = io.query(

@@ -116,6 +116,7 @@ payload = { agent_id = "external-reviewer", session_id = "sess-join", turn_id = 
 
         let runtime = RuntimeSdk::from_builder(
             StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+                .with_ai()
                 .without_prompt_handler()
                 .with_extra_handler(FakeLocalHandler)
                 .with_delivery_endpoint_store(endpoint_store.clone())

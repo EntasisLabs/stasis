@@ -1,4 +1,5 @@
 #![cfg(feature = "surreal-native")]
+#![allow(clippy::disallowed_methods)]
 use chrono::Utc;
 use stasis::application::runtime::surreal_runtime::SurrealRuntime;
 use stasis::domain::runtime::{

@@ -36,6 +36,7 @@ mod transition {
     #[cfg(not(stasis_rejected_pin))]
     pub use stasis::application::runtime::runtime_job_dx::running_snapshot;
     #[cfg(stasis_rejected_pin)]
+    #[allow(clippy::disallowed_methods)]
     pub async fn running_snapshot(
         store: &dyn super::JobStore,
         mut job: super::Job,
@@ -69,6 +70,7 @@ impl StasisEvent for Signal {
     const NAME: &'static str = "correction.signal";
     const VERSION: u32 = 1;
 }
+#[allow(clippy::disallowed_methods)]
 fn job(id: &str) -> Job {
     NewJob {
         id: id.into(),
@@ -91,6 +93,7 @@ fn job(id: &str) -> Job {
     }
     .into_job()
 }
+#[allow(clippy::disallowed_methods)]
 fn success() -> JobExecutionOutcome {
     JobExecutionOutcome::Success {
         output_provenance: None,
@@ -98,6 +101,7 @@ fn success() -> JobExecutionOutcome {
         diagnostics: None,
     }
 }
+#[allow(clippy::disallowed_methods)]
 fn deferred() -> JobExecutionOutcome {
     JobExecutionOutcome::Deferred {
         scheduled_at: Utc::now() + Duration::days(7),
@@ -106,6 +110,7 @@ fn deferred() -> JobExecutionOutcome {
         diagnostics: None,
     }
 }
+#[allow(clippy::disallowed_methods)]
 fn context(j: &Job, owner: &str, s: JobContextServices) -> JobContext {
     let (_, rx) = tokio::sync::watch::channel(false);
     JobContext::new(j, owner, rx, s, 120)
@@ -118,16 +123,19 @@ enum Runtime {
     Surreal(stasis::application::runtime::surreal_runtime::SurrealRuntime),
 }
 impl Runtime {
+    #[allow(clippy::disallowed_methods)]
     fn memory() -> Self {
         Self::Memory($open)
     }
     #[cfg(feature = "surreal-native")]
+    #[allow(clippy::disallowed_methods)]
     async fn surreal() -> Self {
         let db = surrealdb::Surreal::<surrealdb::engine::any::Any>::init();
         db.connect("mem://").await.unwrap();
         db.use_ns("corrections").use_db("barriers").await.unwrap();
         Self::Surreal(stasis::application::runtime::surreal_runtime::SurrealRuntime::new(db))
     }
+    #[allow(clippy::disallowed_methods)]
     fn services(&self) -> JobContextServices {
         match self {
             Self::Memory(r) => r.job_context_services(),
@@ -135,6 +143,7 @@ impl Runtime {
             Self::Surreal(r) => r.job_context_services(),
         }
     }
+    #[allow(clippy::disallowed_methods)]
     fn register(&self, h: Hook) {
         match self {
             Self::Memory(r) => r.register_handler(h).unwrap(),
@@ -142,6 +151,7 @@ impl Runtime {
             Self::Surreal(r) => r.register_handler(h).unwrap(),
         }
     }
+    #[allow(clippy::disallowed_methods)]
     async fn replay(&self) -> usize {
         match self {
             Self::Memory(r) => r.replay_lifecycle().await.unwrap(),
@@ -150,6 +160,7 @@ impl Runtime {
         }
     }
 }
+#[allow(clippy::disallowed_methods)]
 async fn running(s: &JobContextServices, id: &str) -> Job {
     s.job_store.insert(job(id)).await.unwrap();
     let j = s
@@ -174,14 +185,17 @@ struct ReloadBarrier {
 }
 #[async_trait]
 impl JobStore for ReloadBarrier {
+    #[allow(clippy::disallowed_methods)]
     async fn insert(&self, j: Job) -> Result<()> {
         self.inner.insert(j).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn save(&self, j: Job) -> Result<()> {
         self.inner.save(j).await?;
         self.armed.store(true, Ordering::SeqCst);
         Ok(())
     }
+    #[allow(clippy::disallowed_methods)]
     async fn get(&self, id: &str) -> Result<Option<Job>> {
         if self.armed.swap(false, Ordering::SeqCst) {
             self.reached.add_permits(1);
@@ -189,6 +203,7 @@ impl JobStore for ReloadBarrier {
         }
         self.inner.get(id).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn lease_due(
         &self,
         q: &str,
@@ -199,18 +214,23 @@ impl JobStore for ReloadBarrier {
     ) -> Result<Option<Job>> {
         self.inner.lease_due(q, o, n, t, w).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn heartbeat(&self, id: &str, o: &str, n: DateTime<Utc>, t: i64) -> Result<()> {
         self.inner.heartbeat(id, o, n, t).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn list_by_state(&self, s: JobState) -> Result<Vec<Job>> {
         self.inner.list_by_state(s).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn list_expired_leases(&self, n: DateTime<Utc>) -> Result<Vec<Job>> {
         self.inner.list_expired_leases(n).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn delete(&self, id: &str) -> Result<bool> {
         self.inner.delete(id).await
     }
+    #[allow(clippy::disallowed_methods)]
     async fn prune_terminal_before(&self, n: DateTime<Utc>) -> Result<usize> {
         self.inner.prune_terminal_before(n).await
     }
@@ -219,6 +239,7 @@ impl JobStore for ReloadBarrier {
 struct Adversary(Arc<AtomicUsize>);
 #[async_trait]
 impl JobConsumer<Payload> for Adversary {
+    #[allow(clippy::disallowed_methods)]
     async fn consume(&self, _: Payload, ctx: JobContext) -> JobResult<String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         ctx.enqueue(Child).await?;
@@ -228,12 +249,15 @@ impl JobConsumer<Payload> for Adversary {
 }
 #[async_trait]
 impl JobHandler for Adversary {
+    #[allow(clippy::disallowed_methods)]
     fn job_type(&self) -> &'static str {
         Payload::NAME
     }
+    #[allow(clippy::disallowed_methods)]
     async fn execute(&self, _: &Job) -> Result<JobExecutionOutcome> {
         panic!("context path required")
     }
+    #[allow(clippy::disallowed_methods)]
     async fn execute_with_context(&self, _: &Job, ctx: JobContext) -> Result<JobExecutionOutcome> {
         self.0.fetch_add(1, Ordering::SeqCst);
         ctx.enqueue(Child).await?;
@@ -241,6 +265,7 @@ impl JobHandler for Adversary {
         Ok(success())
     }
 }
+#[allow(clippy::disallowed_methods)]
 async fn reload_case(rt: Runtime, owner: &'static str, typed: bool) {
     let s = rt.services();
     let id = format!("reload-{owner}-{typed}");
@@ -347,6 +372,7 @@ async fn reload_case(rt: Runtime, owner: &'static str, typed: bool) {
         stasis::domain::runtime::execution::CommitResult::Committed
     );
 }
+#[allow(clippy::disallowed_methods)]
 async fn signal_matrix(rt: Runtime) {
     let s = rt.services();
     for mode in ["success", "defer", "late"] {
@@ -452,12 +478,15 @@ async fn signal_matrix(rt: Runtime) {
 struct Hook(Arc<Mutex<Vec<String>>>);
 #[async_trait]
 impl JobHandler for Hook {
+    #[allow(clippy::disallowed_methods)]
     fn job_type(&self) -> &'static str {
         Payload::NAME
     }
+    #[allow(clippy::disallowed_methods)]
     async fn execute(&self, _: &Job) -> Result<JobExecutionOutcome> {
         Ok(success())
     }
+    #[allow(clippy::disallowed_methods)]
     async fn on_lifecycle_committed(
         &self,
         _: &Job,
@@ -468,6 +497,7 @@ impl JobHandler for Hook {
         Ok(())
     }
 }
+#[allow(clippy::disallowed_methods)]
 async fn controls(rt: Runtime) {
     let s = rt.services();
     let hooks = Arc::new(Mutex::new(Vec::new()));
@@ -514,6 +544,7 @@ async fn controls(rt: Runtime) {
     }
     assert_eq!(rt.replay().await, 0);
 }
+#[allow(clippy::disallowed_methods)]
 async fn continuations(rt: Runtime) {
     let s = rt.services();
     let a = running(&s, "continuation").await;
@@ -571,6 +602,7 @@ async fn continuations(rt: Runtime) {
         "producer API remains supported for terminal parents"
     );
 }
+#[allow(clippy::disallowed_methods)]
 async fn wake_before_running(rt: Runtime) {
     let s = rt.services();
     s.job_store.insert(job("leased-wake")).await.unwrap();
@@ -614,6 +646,7 @@ async fn wake_before_running(rt: Runtime) {
             <= Utc::now()
     );
 }
+#[allow(clippy::disallowed_methods)]
 async fn old_hook_preserves_successor_wait(rt: Runtime) {
     let s = rt.services();
     s.job_store.insert(job("hook-wait")).await.unwrap();
@@ -637,33 +670,40 @@ async fn old_hook_preserves_successor_wait(rt: Runtime) {
         .expect("old hook must not cancel successor wait");
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_wakeup_before_running() {
     wake_before_running(Runtime::memory()).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_old_hook_preserves_successor_wait() {
     old_hook_preserves_successor_wait(Runtime::memory()).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_wakeup_before_running() {
     wake_before_running(Runtime::surreal().await).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_old_hook_preserves_successor_wait() {
     old_hook_preserves_successor_wait(Runtime::surreal().await).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn actual_kv_reopen_preserves_control_incarnations_and_signal_receipt() {
     use stasis::application::runtime::surreal_runtime::SurrealRuntime;
+    #[allow(clippy::disallowed_methods)]
     async fn open(endpoint: &str) -> surrealdb::Surreal<surrealdb::engine::any::Any> {
         let db = surrealdb::Surreal::<surrealdb::engine::any::Any>::init();
         db.connect(endpoint).await.unwrap();
         db.use_ns("correction-kv").use_db("reopen").await.unwrap();
         db
     }
+    #[allow(clippy::disallowed_methods)]
     fn incarnation(j: &Job) -> u64 {
         serde_json::to_value(j)
             .unwrap()
@@ -775,6 +815,7 @@ async fn actual_kv_reopen_preserves_control_incarnations_and_signal_receipt() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     std::fs::remove_dir_all(root).unwrap();
 }
+#[allow(clippy::disallowed_methods)]
 async fn child_identity(rt: Runtime) {
     let s = rt.services();
     let a = running(&s, "child-incarnation").await;
@@ -803,16 +844,19 @@ async fn child_identity(rt: Runtime) {
     );
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_child_identity_is_native_immutable() {
     child_identity(Runtime::memory()).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_child_identity_is_native_immutable() {
     child_identity(Runtime::surreal().await).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_legacy_never_leased_incarnation_migration_is_idempotent() {
     let db = surrealdb::Surreal::<surrealdb::engine::any::Any>::init();
     db.connect("mem://").await.unwrap();
@@ -881,69 +925,84 @@ async fn surreal_legacy_never_leased_incarnation_migration_is_idempotent() {
     assert_eq!(rt.replay_lifecycle().await.unwrap(), 2);
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_reload_same_owner_ordinary() {
     reload_case(Runtime::memory(), "A", false).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_reload_same_owner_typed() {
     reload_case(Runtime::memory(), "A", true).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_reload_different_owner_ordinary() {
     reload_case(Runtime::memory(), "B", false).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_reload_different_owner_typed() {
     reload_case(Runtime::memory(), "B", true).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_signal_barrier_matrix() {
     signal_matrix(Runtime::memory()).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_control_incarnations() {
     controls(Runtime::memory()).await;
 }
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn memory_continuations_fail_closed() {
     continuations(Runtime::memory()).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_reload_same_owner_ordinary() {
     reload_case(Runtime::surreal().await, "A", false).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_reload_same_owner_typed() {
     reload_case(Runtime::surreal().await, "A", true).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_reload_different_owner_ordinary() {
     reload_case(Runtime::surreal().await, "B", false).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_reload_different_owner_typed() {
     reload_case(Runtime::surreal().await, "B", true).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_signal_barrier_matrix() {
     signal_matrix(Runtime::surreal().await).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_control_incarnations() {
     controls(Runtime::surreal().await).await;
 }
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn surreal_continuations_fail_closed() {
     continuations(Runtime::surreal().await).await;
 }
 
+#[allow(clippy::disallowed_methods)]
 async fn retained_wait_probe(rt: Runtime) {
     let s=rt.services();
     let a=running(&s,"retained-wait").await;
@@ -958,6 +1017,7 @@ async fn retained_wait_probe(rt: Runtime) {
     println!("successor wait error: {:?}",result.as_ref().err());
     assert!(matches!(result,Err(stasis::application::runtime::job_context::JobConsumeError::Deferred{..})),"new incarnation inherited retired cancellation");
 }
+#[allow(clippy::disallowed_methods)]
 async fn retained_cont_probe(rt: Runtime) {
     let s=rt.services();
     let a=running(&s,"retained-cont").await;
@@ -975,6 +1035,7 @@ async fn retained_cont_probe(rt: Runtime) {
 #[tokio::test] async fn review_memory_retained_cont(){retained_cont_probe(Runtime::memory()).await;}
 #[cfg(feature="surreal-native")] #[tokio::test] async fn review_surreal_retained_wait(){retained_wait_probe(Runtime::surreal().await).await;}
 #[cfg(feature="surreal-native")] #[tokio::test] async fn review_surreal_retained_cont(){retained_cont_probe(Runtime::surreal().await).await;}
+#[allow(clippy::disallowed_methods)]
 async fn progress_receipt_probe(rt:Runtime){
  let s=rt.services(); let a=running(&s,"progress-receipt").await;
  context(&a,"A",s.clone()).progress("final progress").await.unwrap();
@@ -987,6 +1048,7 @@ async fn progress_receipt_probe(rt:Runtime){
 }
 #[tokio::test] async fn review_memory_progress_receipt(){progress_receipt_probe(Runtime::memory()).await;}
 #[cfg(feature="surreal-native")] #[tokio::test] async fn review_surreal_progress_receipt(){progress_receipt_probe(Runtime::surreal().await).await;}
+#[allow(clippy::disallowed_methods)]
 async fn staged_authority_probe(rt:Runtime){
  let s=rt.services(); let a=running(&s,"stage-authority").await;
  let mut child=job("caller-granted-child"); child.queue="children".into();

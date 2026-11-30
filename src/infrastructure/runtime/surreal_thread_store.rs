@@ -1,13 +1,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use surrealdb::{engine::any::Any, Surreal};
+use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
 
 use crate::domain::errors::{Result, StasisError};
-use crate::domain::runtime::thread::{
-    NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot,
-};
+use crate::domain::runtime::thread::{NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot};
 use crate::ports::outbound::runtime::thread_store::ThreadStore;
 
 #[derive(Clone)]

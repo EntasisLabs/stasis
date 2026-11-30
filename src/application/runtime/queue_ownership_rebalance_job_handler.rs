@@ -30,8 +30,9 @@ impl QueueOwnershipRebalanceJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<QueueRebalancePayload, String> {
-        let payload: QueueRebalancePayload = serde_json::from_str(raw)
-            .map_err(|err| format!("invalid queue rebalance payload json: {err}"))?;
+        let payload: QueueRebalancePayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw)
+                .map_err(|err| format!("invalid queue rebalance payload json: {err}"))?;
 
         if payload.queue.trim().is_empty() {
             return Err("queue must not be empty".to_string());
@@ -63,6 +64,7 @@ impl QueueOwnershipRebalanceJobHandler {
             message: message.into(),
             execution_id: None,
             diagnostics: None,
+            retry_after_ms: None,
         }
     }
 

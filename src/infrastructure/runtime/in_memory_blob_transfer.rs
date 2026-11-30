@@ -50,9 +50,7 @@ impl BlobTransferPort for InMemoryBlobTransfer {
             )));
         };
         if !descriptor.verify(&bytes) {
-            return Err(StasisError::PortFailure(
-                "blob digest/size mismatch".into(),
-            ));
+            return Err(StasisError::PortFailure("blob digest/size mismatch".into()));
         }
         Ok(bytes)
     }

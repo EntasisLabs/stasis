@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -98,6 +99,7 @@ impl JobHandler for RetryOnceHandler {
             message: "transient".into(),
             execution_id: None,
             diagnostics: None,
+            retry_after_ms: None,
         })
     }
 

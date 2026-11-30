@@ -166,15 +166,11 @@ mod tests {
         let store = InMemoryTurnWaitStore::new();
         store.insert(pending("turn-1")).await.unwrap();
         assert!(store.insert(pending("turn-1")).await.is_err());
-        assert!(!store
-            .complete(
-                "missing",
-                TurnWaitStatus::Completed,
-                None,
-                None,
-                Utc::now(),
-            )
-            .await
-            .unwrap());
+        assert!(
+            !store
+                .complete("missing", TurnWaitStatus::Completed, None, None, Utc::now(),)
+                .await
+                .unwrap()
+        );
     }
 }

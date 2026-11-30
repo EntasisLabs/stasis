@@ -2,18 +2,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use stasis::application::composition::surreal_backend_config::{
+    resolve_surreal_auth_from_env, resolve_surreal_database_from_env,
+    resolve_surreal_namespace_from_env,
+};
 use stasis::application::orchestration::runtime_job_payloads::{
-    AgentSessionJobPayload, AgentSessionParticipantPayload, AgentToolCallMode,
-    AgentTurnJobPayload, ConcurrentBranchJobPayload, ConcurrentPatternJobPayload,
-    HandoffPatternJobPayload, HandoffTurnJobPayload, MemoryFallbackPolicyPayload,
-    MemoryPolicyPayload, MemoryStoreModePayload, MemoryStrictnessModePayload,
-    OrchestratorPatternJobPayload, OrchestratorRouteJobPayload, PromptJobPayload,
-    SequentialPatternJobPayload, SequentialStageJobPayload, ToolLoopJobPayload,
+    AgentSessionJobPayload, AgentSessionParticipantPayload, AgentToolCallMode, AgentTurnJobPayload,
+    ConcurrentBranchJobPayload, ConcurrentPatternJobPayload, HandoffPatternJobPayload,
+    HandoffTurnJobPayload, MemoryFallbackPolicyPayload, MemoryPolicyPayload,
+    MemoryStoreModePayload, MemoryStrictnessModePayload, OrchestratorPatternJobPayload,
+    OrchestratorRouteJobPayload, PromptJobPayload, SequentialPatternJobPayload,
+    SequentialStageJobPayload, ToolLoopJobPayload,
 };
 use stasis::application::orchestration::runtime_workflow_job_builder::RuntimeWorkflowJobBuilder;
-use stasis::application::composition::surreal_backend_config::{
-    resolve_surreal_auth_from_env, resolve_surreal_database_from_env, resolve_surreal_namespace_from_env,
-};
 use stasis::domain::errors::{Result, StasisError};
 use stasis::domain::runtime::job::NewJob;
 use stasis::prelude::{RuntimeBackend, RuntimeSdk, StasisRuntimeBuilder, SurrealAuth};
@@ -201,7 +202,9 @@ fn resolve_runtime_backend_from_env() -> Result<RuntimeBackend> {
 fn build_sre_incident_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Result<Vec<NewJob>> {
     let prompt_payload = PromptJobPayload {
         user_prompt: "Summarize queue saturation risks for this release".to_string(),
-        system_prompt: Some("You are a reliability engineer. Be concise and actionable.".to_string()),
+        system_prompt: Some(
+            "You are a reliability engineer. Be concise and actionable.".to_string(),
+        ),
         policy_profile: Some("prod.sre".to_string()),
         model_hint: Some("fast-reasoning".to_string()),
         reasoning_effort: None,
@@ -218,7 +221,9 @@ fn build_sre_incident_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Result
     let tool_payload = ToolLoopJobPayload {
         user_prompt: "Use the tool and produce an execution-ready incident containment checklist."
             .to_string(),
-        system_prompt: Some("Call tools when needed and cite tool output in the final answer.".to_string()),
+        system_prompt: Some(
+            "Call tools when needed and cite tool output in the final answer.".to_string(),
+        ),
         policy_profile: Some("prod.ops".to_string()),
         model_hint: Some("tool-use".to_string()),
         reasoning_effort: None,
@@ -228,12 +233,13 @@ fn build_sre_incident_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Result
         memory_policy: memory_policy.clone(),
     };
 
-    let tool_job = RuntimeWorkflowJobBuilder::for_tool_loop("job-tool-loop-prod-001", &tool_payload)?
-        .with_queue("default")
-        .with_correlation_id("thread-prod-sre-001")
-        .with_sttp_input_node_id("sttp:in:prod:sre:tool-loop:001")
-        .with_max_attempts(2)
-        .build();
+    let tool_job =
+        RuntimeWorkflowJobBuilder::for_tool_loop("job-tool-loop-prod-001", &tool_payload)?
+            .with_queue("default")
+            .with_correlation_id("thread-prod-sre-001")
+            .with_sttp_input_node_id("sttp:in:prod:sre:tool-loop:001")
+            .with_max_attempts(2)
+            .build();
 
     let turn_payload = AgentTurnJobPayload {
         agent_id: "incident_commander".to_string(),
@@ -249,12 +255,13 @@ fn build_sre_incident_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Result
         memory_policy,
     };
 
-    let turn_job = RuntimeWorkflowJobBuilder::for_agent_turn("job-agent-turn-prod-001", &turn_payload)?
-        .with_queue("default")
-        .with_correlation_id("thread-prod-incident-42")
-        .with_sttp_input_node_id("sttp:in:prod:sre:agent-turn:001")
-        .with_max_attempts(2)
-        .build();
+    let turn_job =
+        RuntimeWorkflowJobBuilder::for_agent_turn("job-agent-turn-prod-001", &turn_payload)?
+            .with_queue("default")
+            .with_correlation_id("thread-prod-incident-42")
+            .with_sttp_input_node_id("sttp:in:prod:sre:agent-turn:001")
+            .with_max_attempts(2)
+            .build();
 
     Ok(vec![prompt_job, tool_job, turn_job])
 }
@@ -306,7 +313,8 @@ fn build_product_planning_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Re
         stages: vec![
             SequentialStageJobPayload {
                 stage_id: "plan".to_string(),
-                user_prompt_template: "{{input}}\nGenerate a rollout plan with milestones.".to_string(),
+                user_prompt_template: "{{input}}\nGenerate a rollout plan with milestones."
+                    .to_string(),
                 system_prompt: None,
                 policy_profile: None,
                 model_hint: None,
@@ -350,8 +358,8 @@ fn build_product_planning_jobs(memory_policy: Option<MemoryPolicyPayload>) -> Re
             },
             HandoffTurnJobPayload {
                 actor_id: "editor".to_string(),
-                user_prompt_template:
-                    "{{input}}\nPolish tone and clarity for executive audience.".to_string(),
+                user_prompt_template: "{{input}}\nPolish tone and clarity for executive audience."
+                    .to_string(),
                 system_prompt: None,
                 policy_profile: None,
                 model_hint: None,
@@ -407,8 +415,7 @@ fn build_support_triage_jobs() -> Result<Vec<NewJob>> {
 
     let orchestrator_payload = OrchestratorPatternJobPayload {
         thread_id: Some("thread-prod-orchestrator-1".to_string()),
-        initial_user_prompt: "Need guidance for urgent customer outage triage"
-            .to_string(),
+        initial_user_prompt: "Need guidance for urgent customer outage triage".to_string(),
         policy_profile: Some("prod.support".to_string()),
         model_hint: Some("balanced".to_string()),
         reasoning_effort: None,
@@ -425,7 +432,8 @@ fn build_support_triage_jobs() -> Result<Vec<NewJob>> {
             OrchestratorRouteJobPayload {
                 route_id: "standard_path".to_string(),
                 selector_keywords: vec!["question".to_string(), "routine".to_string()],
-                user_prompt_template: "{{input}}\nRun standard support triage checklist.".to_string(),
+                user_prompt_template: "{{input}}\nRun standard support triage checklist."
+                    .to_string(),
                 system_prompt: None,
                 policy_profile: None,
                 model_hint: None,
@@ -481,7 +489,11 @@ fn has_stasis_llm_key() -> bool {
         "STASIS_OLLAMA_API_KEY",
     ]
     .iter()
-    .any(|name| std::env::var(name).ok().is_some_and(|value| !value.trim().is_empty()))
+    .any(|name| {
+        std::env::var(name)
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+    })
 }
 
 #[tokio::main]
@@ -497,7 +509,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let builder = StasisRuntimeBuilder::new(backend).with_locus_memory();
+    let builder = StasisRuntimeBuilder::new(backend)
+        .with_ai()
+        .with_locus_memory();
     let builder = builder.with_tool(FetchKnowledgeBaseTool)?;
     let runtime = RuntimeSdk::from_builder(builder).await?;
 
@@ -516,7 +530,11 @@ async fn main() -> Result<()> {
     if dry_run {
         println!("dry-run mode enabled: jobs enqueued but not processed");
     } else {
-        while runtime.process_once("default", "worker-prod-1").await?.is_some() {}
+        while runtime
+            .process_once("default", "worker-prod-1")
+            .await?
+            .is_some()
+        {}
     }
 
     let stats = runtime.stats_snapshot(100).await?;
