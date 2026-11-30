@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use crate::domain::errors::{Result, StasisError};
+use crate::domain::errors::Result;
 use crate::sdk::runtime_sdk::RuntimeSdk;
 
 /// Stops a [`Worker`] after the job it is currently running finishes.
@@ -90,7 +90,64 @@ impl Worker {
     ///
     /// Returns when [`WorkerHandle::shutdown`] is called. The in-flight `process_once`
     /// finishes first.
+    ///
+    /// Native builds spawn one task per worker. `wasm32` keeps every worker in this
+    /// task, because store futures there are not `Send`.
     pub async fn run(self) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.run_here().await
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.run_spawned().await
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn run_here(mut self) -> Result<()> {
+        let ids: Vec<String> = (0..self.concurrency)
+            .map(|index| format!("{}-{index}", self.id_prefix))
+            .collect();
+        loop {
+            if *self.shutdown_rx.borrow() {
+                break;
+            }
+            self.runtime.recover_stale().await?;
+            if let Some(scheduler) = ids.first() {
+                self.runtime.materialize_recurring_now(scheduler).await?;
+            }
+            let mut worked = false;
+            for worker_id in &ids {
+                if *self.shutdown_rx.borrow() {
+                    break;
+                }
+                for queue in &self.queues {
+                    if self.runtime.process_once(queue, worker_id).await?.is_some() {
+                        worked = true;
+                    }
+                }
+            }
+            self.runtime.publish_pending_events(100).await?;
+            if *self.shutdown_rx.borrow() {
+                break;
+            }
+            if !worked {
+                tokio::select! {
+                    changed = self.shutdown_rx.changed() => {
+                        if changed.is_err() || *self.shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(self.idle) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn run_spawned(self) -> Result<()> {
         let mut tasks = tokio::task::JoinSet::new();
         for index in 0..self.concurrency {
             let runtime = self.runtime.clone();
@@ -113,7 +170,9 @@ impl Worker {
                 Err(err) => {
                     tasks.abort_all();
                     while tasks.join_next().await.is_some() {}
-                    return Err(StasisError::PortFailure(format!("worker stopped: {err}")));
+                    return Err(crate::domain::errors::StasisError::PortFailure(format!(
+                        "worker stopped: {err}"
+                    )));
                 }
             }
         }
@@ -121,6 +180,7 @@ impl Worker {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_loop(
     runtime: RuntimeSdk,
     queues: Vec<String>,
