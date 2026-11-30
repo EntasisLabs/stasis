@@ -2,9 +2,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use crate::domain::errors::Result;
-use crate::domain::runtime::thread::{
-    NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot,
-};
+use crate::domain::runtime::thread::{NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot};
 
 #[async_trait]
 pub trait ThreadStore: Send + Sync {

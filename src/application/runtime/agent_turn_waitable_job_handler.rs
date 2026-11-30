@@ -51,9 +51,10 @@ impl AgentTurnWaitableJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<AgentTurnWaitableJobPayload, String> {
-        let payload: AgentTurnWaitableJobPayload = serde_json::from_str(raw).map_err(|err| {
-            format!("policy violation: invalid agent-turn-waitable payload json: {err}")
-        })?;
+        let payload: AgentTurnWaitableJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid agent-turn-waitable payload json: {err}")
+            })?;
         if payload.agent_id.trim().is_empty() {
             return Err(
                 "policy violation: agent-turn-waitable payload.agent_id must be non-empty".into(),

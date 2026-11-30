@@ -40,11 +40,17 @@ mod tests {
 
     #[test]
     fn managed_ids_use_frozen_prefix() {
-        assert_eq!(managed_recurring_id("nightly-review"), "stasisd:nightly-review");
+        assert_eq!(
+            managed_recurring_id("nightly-review"),
+            "stasisd:nightly-review"
+        );
         assert!(is_managed_recurring_id("stasisd:nightly-review"));
         assert!(!is_managed_recurring_id("manual"));
         assert!(!is_managed_recurring_id("stasisd:endpoint:fake"));
-        assert_eq!(strip_managed_prefix("stasisd:nightly-review"), Some("nightly-review"));
+        assert_eq!(
+            strip_managed_prefix("stasisd:nightly-review"),
+            Some("nightly-review")
+        );
         assert_eq!(managed_endpoint_id("fake"), "stasisd:endpoint:fake");
         assert!(is_managed_endpoint_id("stasisd:endpoint:fake"));
         assert_eq!(MANAGED_BY, "stasisd");

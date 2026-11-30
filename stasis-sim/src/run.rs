@@ -76,6 +76,7 @@ impl JobHandler for SimHandler {
                 message: "flaky".into(),
                 execution_id: None,
                 diagnostics: None,
+                retry_after_ms: None,
             },
             7 => JobExecutionOutcome::FatalFailure {
                 message: "boom".into(),
@@ -108,8 +109,8 @@ impl EventPublisher for SimPublisher {
             &event.event_id,
             u64::from(event.publish_attempts),
             self.seed,
-        ) % 4
-            == 0
+        )
+        .is_multiple_of(4)
         {
             Err(StasisError::PortFailure("net".into()))
         } else {
@@ -353,6 +354,23 @@ where
             format!("advance {secs}")
         }
         Op::Fault => "fault none".into(),
+        Op::EnqueueIdempotent => {
+            let mut first = new_job(10_000, 0, 0, config, now).into_job();
+            first.id = "dup-a".into();
+            first.idempotency_key = "sim-dup".into();
+            let mut second = new_job(10_001, 0, 0, config, now).into_job();
+            second.id = "dup-b".into();
+            second.idempotency_key = "sim-dup".into();
+            let left = runtime.job_store.insert_if_new_idempotency_key(first).await;
+            let right = runtime
+                .job_store
+                .insert_if_new_idempotency_key(second)
+                .await;
+            match (left, right) {
+                (Ok(a), Ok(b)) => format!("dup {a} {b}"),
+                (Err(err), _) | (_, Err(err)) => format!("dup err {err}"),
+            }
+        }
     }
 }
 
@@ -416,7 +434,9 @@ where
             jobs.push(job);
         }
     }
+    let mut key_counts: BTreeMap<String, usize> = BTreeMap::new();
     for job in &jobs {
+        *key_counts.entry(job.idempotency_key.clone()).or_default() += 1;
         current_ids.insert(job.id.clone());
         if job.attempts > job.max_attempts {
             violations.push(format!(
@@ -452,20 +472,21 @@ where
             "terminal_cycle",
             violations,
         );
-        if let Some(prev) = seen_attempts.get(&job.id).copied() {
-            if job.attempts > prev.saturating_add(2) {
-                violations.push(format!(
-                    "{} attempts jumped {prev} -> {}",
-                    job.id, job.attempts
-                ));
-            }
+        if let Some(prev) = seen_attempts.get(&job.id).copied()
+            && job.attempts > prev.saturating_add(2)
+        {
+            violations.push(format!(
+                "{} attempts jumped {prev} -> {}",
+                job.id, job.attempts
+            ));
         }
         seen_attempts.insert(job.id.clone(), job.attempts);
         let label = format!("{:?}", job.state);
-        if let Some(prev) = seen_state.get(&job.id) {
-            if matches!(prev.as_str(), "Succeeded" | "Canceled") && prev != &label {
-                violations.push(format!("{} left terminal {prev} for {label}", job.id));
-            }
+        if let Some(prev) = seen_state.get(&job.id)
+            && matches!(prev.as_str(), "Succeeded" | "Canceled")
+            && prev != &label
+        {
+            violations.push(format!("{} left terminal {prev} for {label}", job.id));
         }
         seen_state.insert(job.id.clone(), label);
 
@@ -492,6 +513,11 @@ where
             current_ids.insert(format!("event:{}", event.event_id));
         }
     }
+    for (key, count) in key_counts {
+        if count > 1 {
+            violations.push(format!("idempotency key {key} owned by {count} jobs"));
+        }
+    }
     for id in live.difference(&current_ids) {
         retired.insert(id.clone());
     }
@@ -511,10 +537,10 @@ fn monotonic(
     name: &str,
     violations: &mut Vec<String>,
 ) {
-    if let Some(prev) = seen.get(id).copied() {
-        if value < prev {
-            violations.push(format!("{id} {name} decreased {prev} -> {value}"));
-        }
+    if let Some(prev) = seen.get(id).copied()
+        && value < prev
+    {
+        violations.push(format!("{id} {name} decreased {prev} -> {value}"));
     }
     seen.insert(id.to_string(), value);
 }

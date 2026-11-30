@@ -94,9 +94,10 @@ impl CliArgs {
                         })?;
                 }
                 "--max-ticks" => {
-                    max_ticks = Some(next_value(&mut iter, "--max-ticks")?.parse().map_err(
-                        |_| StasisdError::Usage("--max-ticks must be an integer".into()),
-                    )?);
+                    max_ticks =
+                        Some(next_value(&mut iter, "--max-ticks")?.parse().map_err(|_| {
+                            StasisdError::Usage("--max-ticks must be an integer".into())
+                        })?);
                 }
                 "--run-for" => {
                     run_for = Some(parse_duration(&next_value(&mut iter, "--run-for")?)?);
@@ -116,16 +117,13 @@ impl CliArgs {
                     return Err(StasisdError::Usage(format!("unknown flag: {other}")));
                 }
                 other => {
-                    return Err(StasisdError::Usage(format!(
-                        "unexpected argument: {other}"
-                    )));
+                    return Err(StasisdError::Usage(format!("unexpected argument: {other}")));
                 }
             }
         }
 
-        let config_path = config_path.ok_or_else(|| {
-            StasisdError::Usage("missing required --config <path>".to_string())
-        })?;
+        let config_path = config_path
+            .ok_or_else(|| StasisdError::Usage("missing required --config <path>".to_string()))?;
         if !queues.is_empty() {
             tick.queues = queues;
         }
@@ -249,7 +247,11 @@ pub fn load_desired_state(path: &Path) -> Result<DesiredState, StasisdError> {
         }
         // Drop schedules when cross-file validation fails so reconcile cannot apply a
         // partially invalid snapshot.
-        if desired.diagnostics.iter().any(|d| d.contains("duplicate schedule id")) {
+        if desired
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("duplicate schedule id"))
+        {
             desired.schedules.clear();
         } else {
             // Keep only schedules from documents that still validate in isolation.
@@ -415,13 +417,19 @@ cron = "0 0 * * * * *"
         let desired = load_desired_state(&dir).unwrap();
         assert_eq!(desired.schedules.len(), 1);
         assert_eq!(desired.schedules[0].id, "good");
-        assert!(desired.diagnostics.iter().any(|d| d.contains("api_version")));
+        assert!(
+            desired
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("api_version"))
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn missing_path_fails() {
-        let err = load_desired_state(Path::new("/tmp/stasisd-does-not-exist-hopefully")).unwrap_err();
+        let err =
+            load_desired_state(Path::new("/tmp/stasisd-does-not-exist-hopefully")).unwrap_err();
         assert!(err.to_string().contains("does not exist"));
     }
 
@@ -450,17 +458,9 @@ cron = "0 0 2 * * * *"
 
     #[test]
     fn parse_healthz_addr() {
-        let args = CliArgs::parse([
-            "--config",
-            "/tmp/agents.d",
-            "--healthz-addr",
-            "127.0.0.1:0",
-        ])
-        .unwrap();
-        assert_eq!(
-            args.healthz_addr.unwrap().to_string(),
-            "127.0.0.1:0"
-        );
+        let args =
+            CliArgs::parse(["--config", "/tmp/agents.d", "--healthz-addr", "127.0.0.1:0"]).unwrap();
+        assert_eq!(args.healthz_addr.unwrap().to_string(), "127.0.0.1:0");
     }
 
     #[test]

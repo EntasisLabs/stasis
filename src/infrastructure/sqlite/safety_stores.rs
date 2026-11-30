@@ -42,6 +42,7 @@ impl ExecutorJobStore {
 }
 crate::async_store! { impl JobStore for ExecutorJobStore {
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
+async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn pending_lifecycle(&self) -> Result<Vec<(String, crate::domain::runtime::execution::ExecutionReceipt)>> { self.state.run(Scope::LifecyclePending, |v| ready(JobStore::pending_lifecycle(&v.jobs))) }
 async fn mark_lifecycle_delivered(&self, key: &str, digest: &str) -> Result<()> { self.state.run(Scope::LifecycleKey(key.to_string()), |v| ready(JobStore::mark_lifecycle_delivered(&v.jobs, key, digest))) }
 async fn commit_execution(
@@ -160,6 +161,7 @@ impl SqliteJobStore {
 #[cfg(feature = "sqlite")]
 crate::async_store! { impl JobStore for SqliteJobStore {
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
+async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn pending_lifecycle(&self) -> Result<Vec<(String, crate::domain::runtime::execution::ExecutionReceipt)>> { self.state.run(Scope::LifecyclePending, |v| ready(JobStore::pending_lifecycle(&v.jobs))) }
 async fn mark_lifecycle_delivered(&self, key: &str, digest: &str) -> Result<()> { self.state.run(Scope::LifecycleKey(key.to_string()), |v| ready(JobStore::mark_lifecycle_delivered(&v.jobs, key, digest))) }
 async fn commit_execution(

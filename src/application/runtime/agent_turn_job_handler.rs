@@ -81,8 +81,10 @@ impl AgentTurnJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<AgentTurnJobPayload, String> {
-        let payload: AgentTurnJobPayload = serde_json::from_str(raw)
-            .map_err(|err| format!("policy violation: invalid agent-turn payload json: {err}"))?;
+        let payload: AgentTurnJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid agent-turn payload json: {err}")
+            })?;
 
         if payload.agent_id.trim().is_empty() {
             return Err(

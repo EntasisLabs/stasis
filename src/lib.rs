@@ -1,6 +1,34 @@
-//! Stasis is a durable AI orchestration framework with runtime jobs, control-plane
-//! primitives, and memory integration adapters.
-//! Use the [prelude] module for a batteries-included public API surface.
+//! Durable background jobs and workflows for Rust.
+//!
+//! Jobs are plain structs with queues, retries, schedules, and continuations.
+//! State lives in SQLite, SurrealDB, or memory, and the same kernel runs on
+//! Cloudflare Durable Objects. LLM and agent work is one job kind.
+//!
+//! Use the [prelude] module for the common imports.
+//!
+//! ```rust,no_run
+//! use stasis::prelude::*;
+//!
+//! # #[derive(serde::Serialize, serde::Deserialize)]
+//! # struct Ping;
+//! # impl StasisJob for Ping { const NAME: &'static str = "ping"; const VERSION: u32 = 1; type Output = (); }
+//! # struct PingHandler;
+//! # #[async_trait]
+//! # impl JobConsumer<Ping> for PingHandler {
+//! #     async fn consume(&self, _job: Ping, _ctx: JobContext) -> JobResult<()> { Ok(()) }
+//! # }
+//! # #[tokio::main]
+//! # async fn main() -> Result<()> {
+//! let stasis = RuntimeSdk::in_memory().await?;
+//! stasis.register_consumer(PingHandler)?;
+//! stasis.enqueue_job(Ping).send().await?;
+//! let worker = stasis.worker().queues(["default"]).concurrency(1);
+//! let handle = worker.handle();
+//! handle.shutdown();
+//! worker.run().await?;
+//! # Ok(())
+//! # }
+//! ```
 
 // `async_trait` marks the generated method `#[must_use]` and the boxed future
 // is already `#[must_use]`. Clippy reports that pair on every async trait method.
@@ -26,6 +54,14 @@ pub mod ports;
 pub mod sdk;
 
 pub use stasis_macros::stasis_tool;
+
+/// README examples. Compiled by `cargo test --doc` and omitted from rustdoc output.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub mod readme_doctests {}
+
+/// [`async_trait`](https://docs.rs/async-trait) attribute used by [`JobConsumer`].
+pub use async_trait::async_trait;
 
 #[doc(hidden)]
 pub mod macro_support {
@@ -202,6 +238,7 @@ pub mod sdk_prelude_ext {
 
 /// Re-exported minimal public API surface for common Stasis consumers.
 pub mod prelude {
+    pub use crate::async_trait;
     pub use crate::memory_prelude::*;
     pub use crate::runtime_prelude::*;
     pub use crate::sdk_prelude::*;

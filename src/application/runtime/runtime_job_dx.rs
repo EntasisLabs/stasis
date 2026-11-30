@@ -77,10 +77,10 @@ pub fn begin_in_flight(
 }
 
 pub fn request_cancel(map: &InFlightMap, job_id: &str, epoch: u64) {
-    if let Ok(map) = map.read() {
-        if let Some(tx) = map.get(&format!("{}:execution:{}", job_id, epoch)) {
-            let _ = tx.send(true);
-        }
+    if let Ok(map) = map.read()
+        && let Some(tx) = map.get(&format!("{}:execution:{}", job_id, epoch))
+    {
+        let _ = tx.send(true);
     }
 }
 
@@ -136,6 +136,7 @@ pub async fn execute_handler(
             message: error.to_string(),
             execution_id: None,
             diagnostics: None,
+            retry_after_ms: None,
         },
     };
     Ok((outcome, guard))

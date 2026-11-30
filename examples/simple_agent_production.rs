@@ -1,5 +1,5 @@
 use stasis::sdk_prelude::{
-    InvokeAgentRequest, InMemoryAgentRepository, RegisterAgentRequest, Result, StasisSdk,
+    InMemoryAgentRepository, InvokeAgentRequest, RegisterAgentRequest, Result, StasisSdk,
 };
 use stasis::sdk_prelude_ext::GenaiLlmGateway;
 

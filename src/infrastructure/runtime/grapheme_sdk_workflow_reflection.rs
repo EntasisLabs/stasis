@@ -1,17 +1,16 @@
 use grapheme_sdk::{
     ExecutableReflectionKind, ModuleSearchDetail, ModuleSearchOptions,
-    executables_reflection_contract_from_source, modules_info_contract,
-    modules_search_contract, modules_types_contract,
+    executables_reflection_contract_from_source, modules_info_contract, modules_search_contract,
+    modules_types_contract,
 };
 
 use crate::domain::errors::{Result, StasisError};
 use crate::ports::outbound::runtime::workflow_reflection::{
-    WorkflowModuleOperationArgReflection, WorkflowModuleOperationObjectFieldReflection,
-    WorkflowModuleOperationObjectTypeReflection,
     WorkflowExecutableKind, WorkflowExecutableReflection, WorkflowModuleInfoReflection,
-    WorkflowModuleOperationReflection, WorkflowModuleSearchMatchReflection,
-    WorkflowModuleSearchReflection, WorkflowModuleTypesReflection, WorkflowReflectionPort,
-    WorkflowSourceReflection,
+    WorkflowModuleOperationArgReflection, WorkflowModuleOperationObjectFieldReflection,
+    WorkflowModuleOperationObjectTypeReflection, WorkflowModuleOperationReflection,
+    WorkflowModuleSearchMatchReflection, WorkflowModuleSearchReflection,
+    WorkflowModuleTypesReflection, WorkflowReflectionPort, WorkflowSourceReflection,
 };
 
 #[derive(Clone, Default)]
@@ -208,7 +207,10 @@ query Echo {
         assert_eq!(reflection.count, 1);
         assert_eq!(reflection.executables.len(), 1);
         assert_eq!(reflection.executables[0].name, "Echo");
-        assert_eq!(reflection.executables[0].kind, WorkflowExecutableKind::Query);
+        assert_eq!(
+            reflection.executables[0].kind,
+            WorkflowExecutableKind::Query
+        );
         assert!(reflection.executables[0].pipeline_count >= 1);
     }
 
@@ -236,10 +238,7 @@ query Echo {
             .expect("module search should succeed");
 
         assert!(!payload.matches.is_empty());
-        assert!(payload
-            .matches
-            .iter()
-            .any(|row| row.module_id == "core"));
+        assert!(payload.matches.iter().any(|row| row.module_id == "core"));
     }
 
     #[test]

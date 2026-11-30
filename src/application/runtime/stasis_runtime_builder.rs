@@ -235,12 +235,12 @@ impl StasisRuntimeBuilder {
             agent_message_codec: None,
             agent_event_ingress: None,
             agent_transport: None,
-            include_grapheme_handlers: cfg!(feature = "grapheme"),
-            include_prompt_handler: cfg!(feature = "llm-chat"),
-            include_tool_loop_handler: cfg!(feature = "llm-chat"),
-            include_agent_handlers: true,
-            include_memory_operation_handlers: true,
-            include_orchestration_pattern_handlers: true,
+            include_grapheme_handlers: cfg!(feature = "ai"),
+            include_prompt_handler: cfg!(feature = "ai"),
+            include_tool_loop_handler: cfg!(feature = "ai"),
+            include_agent_handlers: cfg!(feature = "ai"),
+            include_memory_operation_handlers: cfg!(feature = "ai"),
+            include_orchestration_pattern_handlers: cfg!(feature = "ai"),
             include_cluster_control_handlers: true,
             extra_handlers: Vec::new(),
             clock: None,
@@ -442,6 +442,29 @@ impl StasisRuntimeBuilder {
 
     pub fn with_extra_handler<H: JobHandler + 'static>(mut self, handler: H) -> Self {
         self.extra_handlers.push(Arc::new(handler));
+        self
+    }
+
+    /// Register prompt, tool-loop, agent, memory, orchestration, and workflow handlers
+    /// that this build compiled in.
+    pub fn with_ai(mut self) -> Self {
+        self.include_grapheme_handlers = true;
+        self.include_prompt_handler = true;
+        self.include_tool_loop_handler = true;
+        self.include_agent_handlers = true;
+        self.include_memory_operation_handlers = true;
+        self.include_orchestration_pattern_handlers = true;
+        self
+    }
+
+    /// Skip the handlers [`Self::with_ai`] would register. Cluster control handlers stay.
+    pub fn without_ai(mut self) -> Self {
+        self.include_grapheme_handlers = false;
+        self.include_prompt_handler = false;
+        self.include_tool_loop_handler = false;
+        self.include_agent_handlers = false;
+        self.include_memory_operation_handlers = false;
+        self.include_orchestration_pattern_handlers = false;
         self
     }
 

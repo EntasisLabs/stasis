@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -220,6 +221,7 @@ async fn builder_wires_memory_recall_telemetry() {
     let runtime = StasisRuntimeBuilder::new(
         stasis::application::runtime::runtime_factory::RuntimeBackend::InMemory,
     )
+    .with_ai()
     .with_runtime_telemetry(telemetry)
     .with_memory_context_reader(reader)
     .without_grapheme_handlers()

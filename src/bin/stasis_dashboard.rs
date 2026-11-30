@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use stasis::application::config::env::{bootstrap, non_empty, truthy};
 use stasis::dashboard::{
-    build_dashboard_query_service, router, DashboardBootstrapOptions, DashboardState,
+    DashboardBootstrapOptions, DashboardState, build_dashboard_query_service, router,
 };
 
 #[tokio::main]

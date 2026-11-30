@@ -15,6 +15,7 @@ async fn settle(s: &JobContextServices, p: &Job, event: &JobLifecycleEvent) -> R
     )
     .await
 }
+#[allow(clippy::disallowed_methods)]
 async fn reacquire(s: &JobContextServices) -> Job {
     let b = s
         .job_store
@@ -27,6 +28,7 @@ async fn reacquire(s: &JobContextServices) -> Job {
         .unwrap()
         .unwrap()
 }
+#[allow(clippy::disallowed_methods)]
 async fn reopen(rt: &Runtime, id: &str) {
     let ok = match rt {
         Runtime::Memory(r) => r.replay_dead_letter(id, Utc::now()).await.unwrap(),
@@ -171,6 +173,7 @@ async fn recipient_signal_matrix(rt: Runtime) {
     );
 }
 
+#[allow(clippy::disallowed_methods)]
 async fn replay_matrix(rt: Runtime) {
     let s = rt.services();
     for control in [false, true] {
@@ -267,6 +270,7 @@ async fn replay_matrix(rt: Runtime) {
                                 message: "ordinary retry".into(),
                                 execution_id: None,
                                 diagnostics: None,
+                                retry_after_ms: None,
                             },
                         )
                         .await
@@ -381,6 +385,7 @@ async fn supplement_legacy_mem() {
 
 #[cfg(feature = "surreal-native")]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn supplement_kv_close_reopen() {
     use stasis::application::runtime::surreal_runtime::SurrealRuntime;
     async fn open(endpoint: &str) -> surrealdb::Surreal<surrealdb::engine::any::Any> {

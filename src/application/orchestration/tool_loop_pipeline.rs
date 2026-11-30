@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
+#[cfg(all(feature = "llm-chat", not(feature = "llm-genai")))]
+use crate::ports::outbound::portable_chat::{ChatMessage, ChatRequest, ChatTool, ToolResponse};
+#[cfg(feature = "llm-genai")]
+use genai::chat::{ChatMessage, ChatRequest, ToolResponse};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
-#[cfg(feature = "llm-genai")]
-use genai::chat::{ChatMessage, ChatRequest, ToolResponse};
-#[cfg(all(feature = "llm-chat", not(feature = "llm-genai")))]
-use crate::ports::outbound::portable_chat::{ChatMessage, ChatRequest, ChatTool, ToolResponse};
 
 use crate::application::orchestration::prompt_pipeline::{
     PromptExecutionContext, PromptExecutionPipeline, PromptExecutionRequest,
@@ -185,7 +185,8 @@ impl ToolLoopPipeline {
                 sanitize_tool_name_for_model(shared_inputs.selected_tool_name());
             let selected_prefix = format!("{selected_sanitized}_");
             tools.retain(|tool| {
-                let tool_name = crate::application::orchestration::tool_registry::tool_advertised_name(tool);
+                let tool_name =
+                    crate::application::orchestration::tool_registry::tool_advertised_name(tool);
                 tool_name == shared_inputs.selected_tool_name()
                     || tool_name == selected_sanitized
                     || tool_name.starts_with(&selected_prefix)

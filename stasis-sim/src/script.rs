@@ -74,6 +74,8 @@ pub enum Op {
     },
     /// Phase-2 slot. The runner records the op and does not inject a fault yet.
     Fault,
+    /// Two inserts that share one idempotency key. The second must return the first id.
+    EnqueueIdempotent,
 }
 
 pub fn script(seed: u64, steps: usize, config: &SimConfig) -> Vec<Op> {
@@ -129,6 +131,7 @@ pub fn script(seed: u64, steps: usize, config: &SimConfig) -> Vec<Op> {
             owner: 1,
         },
         Op::Fault,
+        Op::EnqueueIdempotent,
     ]);
     ops
 }

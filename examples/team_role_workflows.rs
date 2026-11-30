@@ -3,10 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use stasis::application::orchestration::runtime_job_payloads::{
-    AgentSessionJobPayload, AgentSessionParticipantPayload, AgentToolCallMode,
-    AgentTurnJobPayload, ConcurrentBranchJobPayload, ConcurrentPatternJobPayload,
-    HandoffPatternJobPayload, HandoffTurnJobPayload, OrchestratorPatternJobPayload,
-    OrchestratorRouteJobPayload,
+    AgentSessionJobPayload, AgentSessionParticipantPayload, AgentToolCallMode, AgentTurnJobPayload,
+    ConcurrentBranchJobPayload, ConcurrentPatternJobPayload, HandoffPatternJobPayload,
+    HandoffTurnJobPayload, OrchestratorPatternJobPayload, OrchestratorRouteJobPayload,
 };
 use stasis::application::orchestration::runtime_workflow_job_builder::RuntimeWorkflowJobBuilder;
 use stasis::domain::errors::Result;
@@ -126,8 +125,8 @@ fn build_sre_incident_jobs() -> Result<Vec<NewJob>> {
             },
             HandoffTurnJobPayload {
                 actor_id: "comms_lead".to_string(),
-                user_prompt_template:
-                    "{{input}}\nRewrite for customer and executive readability.".to_string(),
+                user_prompt_template: "{{input}}\nRewrite for customer and executive readability."
+                    .to_string(),
                 system_prompt: None,
                 policy_profile: None,
                 model_hint: None,
@@ -156,18 +155,23 @@ fn build_sre_incident_jobs() -> Result<Vec<NewJob>> {
 fn build_product_planning_jobs() -> Result<Vec<NewJob>> {
     let session_payload = AgentSessionJobPayload {
         thread_id: Some("thread-team-product-session".to_string()),
-        initial_user_prompt: "Evaluate roadmap tradeoffs between reliability and features.".to_string(),
+        initial_user_prompt: "Evaluate roadmap tradeoffs between reliability and features."
+            .to_string(),
         participants: vec![
             AgentSessionParticipantPayload {
                 agent_id: "pm".to_string(),
-                system_prompt: Some("Advocate for customer value and timeline realism.".to_string()),
+                system_prompt: Some(
+                    "Advocate for customer value and timeline realism.".to_string(),
+                ),
                 tool_name: "fetch_knowledge_base".to_string(),
                 tool_input: Some(json!({ "topic": "roadmap planning" })),
                 ..Default::default()
             },
             AgentSessionParticipantPayload {
                 agent_id: "staff_engineer".to_string(),
-                system_prompt: Some("Highlight technical risk and architecture constraints.".to_string()),
+                system_prompt: Some(
+                    "Highlight technical risk and architecture constraints.".to_string(),
+                ),
                 tool_name: "fetch_knowledge_base".to_string(),
                 tool_input: Some(json!({ "topic": "architecture constraints" })),
                 ..Default::default()
@@ -182,11 +186,14 @@ fn build_product_planning_jobs() -> Result<Vec<NewJob>> {
     };
 
     Ok(vec![
-        RuntimeWorkflowJobBuilder::for_agent_session("job-team-product-session-001", &session_payload)?
-            .with_queue("default")
-            .with_correlation_id("thread-team-product")
-            .with_sttp_input_node_id("sttp:in:team:product:session:001")
-            .build(),
+        RuntimeWorkflowJobBuilder::for_agent_session(
+            "job-team-product-session-001",
+            &session_payload,
+        )?
+        .with_queue("default")
+        .with_correlation_id("thread-team-product")
+        .with_sttp_input_node_id("sttp:in:team:product:session:001")
+        .build(),
     ])
 }
 
@@ -277,6 +284,7 @@ async fn main() -> Result<()> {
     let scenario = resolve_team_scenario_from_env();
 
     let builder = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_locus_memory()
         .with_tool(FetchKnowledgeBaseTool)?;
     let runtime = RuntimeSdk::from_builder(builder).await?;

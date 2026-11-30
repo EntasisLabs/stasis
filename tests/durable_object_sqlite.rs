@@ -1,4 +1,5 @@
 #![cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
+#![allow(clippy::disallowed_methods)]
 
 //! Durable Object store logic against the shared schema, using rusqlite as the
 //! executor. The JavaScript bridge is covered by `stasis-wasm/test/durable-sqlite.mjs`.

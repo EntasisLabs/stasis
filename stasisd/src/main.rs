@@ -80,6 +80,7 @@ async fn run() -> Result<(), StasisdError> {
 
     let runtime = RuntimeSdk::from_builder(
         StasisRuntimeBuilder::new(backend)
+            .with_ai()
             .with_delivery_endpoint_store(endpoint_store.clone())
             .with_turn_wait_store(wait_store)
             .with_agent_message_codec(Arc::new(JsonAgentMessageCodec::v1()))

@@ -5,9 +5,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use crate::domain::errors::{Result, StasisError};
-use crate::domain::runtime::thread::{
-    NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot,
-};
+use crate::domain::runtime::thread::{NewThread, NewThreadEvent, ThreadEvent, ThreadSnapshot};
 use crate::ports::outbound::runtime::thread_store::ThreadStore;
 
 #[derive(Clone, Default)]

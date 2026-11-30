@@ -1,6 +1,5 @@
 use crate::ports::outbound::memory::identity_memory_models::{
-    ContactEntity, GetIdentityContextResponse, IdentityContextMode, RelationshipEntity,
-    UserEntity,
+    ContactEntity, GetIdentityContextResponse, IdentityContextMode, RelationshipEntity, UserEntity,
 };
 
 pub fn collect_contact_ids(relationships: &[RelationshipEntity]) -> Vec<String> {
@@ -61,7 +60,8 @@ pub fn apply_identity_context_mode(
             response
         }
         IdentityContextMode::Cognitive => {
-            response.relationships
+            response
+                .relationships
                 .retain(|relationship| relationship.relationship_kind.is_social());
             response.policy_profiles.clear();
             response.flattened_claims.clear();
@@ -95,9 +95,7 @@ mod tests {
                 user_id: "u1".to_string(),
                 timezone: "UTC".to_string(),
                 language_variant: None,
-                preferences: [("theme".to_string(), json!("dark"))]
-                    .into_iter()
-                    .collect(),
+                preferences: [("theme".to_string(), json!("dark"))].into_iter().collect(),
                 status: "active".to_string(),
                 version: 1,
                 updated_at: Utc::now(),

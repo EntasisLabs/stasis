@@ -12,9 +12,7 @@ use serde_json::json;
 use crate::domain::errors::Result;
 use crate::ports::outbound::ai_chat_client::AiChatClient;
 #[cfg(all(feature = "llm-chat", not(feature = "llm-genai")))]
-use crate::ports::outbound::portable_chat::{
-    ChatOptions, ChatRequest, ChatResponse, ToolCall,
-};
+use crate::ports::outbound::portable_chat::{ChatOptions, ChatRequest, ChatResponse, ToolCall};
 
 /// Deterministic chat client for tests and the WASM mock create path.
 ///

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-
 use crate::application::runtime::grapheme_job_handler::GraphemeJobHandler;
 use crate::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
 use crate::domain::errors::Result;
@@ -19,9 +18,7 @@ impl GraphemeHealthcheckJobHandler {
     }
 
     fn build_inline_source(message: &str) -> String {
-        let cleaned = message
-            .replace('"', "'")
-            .replace(['\n', '\r'], " ");
+        let cleaned = message.replace('"', "'").replace(['\n', '\r'], " ");
 
         format!(
             "import core from \"grapheme/core\"\n\nquery Healthcheck {{\n  core.echo(message: \"{}\") {{\n    state {{ current }}\n  }}\n}}\n",

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 // Reuse retained review fixtures without modifying their bytes.
 include!("native_recipient_replay.rs");
 use stasis::application::runtime::execution_commit::CommitResult;
@@ -133,6 +134,7 @@ async fn identity_outcome_matrix(rt: Runtime) {
                 },
                 execution_id: None,
                 diagnostics: None,
+                retry_after_ms: None,
             },
             _ => deferred(),
         };

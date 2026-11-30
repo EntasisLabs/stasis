@@ -166,7 +166,8 @@ pub fn stasis_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
     let struct_name = format_ident!("{}Tool", to_pascal_case(&fn_ident.to_string()));
     let ctor_name = format_ident!("{}_tool", fn_ident);
 
-    let crate_path_lit = crate_path_literal.unwrap_or_else(|| LitStr::new("stasis", fn_ident.span()));
+    let crate_path_lit =
+        crate_path_literal.unwrap_or_else(|| LitStr::new("stasis", fn_ident.span()));
     let crate_path = match syn::parse_str::<syn::Path>(&crate_path_lit.value()) {
         Ok(path) => path,
         Err(err) => return err.to_compile_error().into(),

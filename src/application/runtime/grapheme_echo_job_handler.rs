@@ -44,7 +44,7 @@ impl GraphemeEchoJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<EchoPayload, String> {
-        let payload: EchoPayload = serde_json::from_str(raw)
+        let payload: EchoPayload = crate::application::runtime::typed_job::decode_typed_or_raw(raw)
             .map_err(|err| format!("policy violation: invalid echo payload json: {err}"))?;
 
         if payload.message.trim().is_empty() {
@@ -62,9 +62,7 @@ impl GraphemeEchoJobHandler {
     }
 
     fn build_inline_source(message: &str) -> String {
-        let cleaned = message
-            .replace('"', "'")
-            .replace(['\n', '\r'], " ");
+        let cleaned = message.replace('"', "'").replace(['\n', '\r'], " ");
 
         format!(
             "import core from \"grapheme/core\"\n\nquery Echo {{\n  core.echo(message: \"{}\") {{\n    state {{ current }}\n  }}\n}}\n",

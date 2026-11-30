@@ -40,13 +40,15 @@ pub fn resolve_surreal_auth_from_env(
     fallback_username_var: Option<&str>,
     fallback_password_var: Option<&str>,
 ) -> Option<SurrealAuth> {
-    let username = crate::application::config::env::first_non_empty(&match fallback_username_var {
-        Some(fallback) => vec![username_var, fallback],
-        None => vec![username_var],
-    })?;
-    let password = crate::application::config::env::first_non_empty(&match fallback_password_var {
-        Some(fallback) => vec![password_var, fallback],
-        None => vec![password_var],
-    })?;
+    let username =
+        crate::application::config::env::first_non_empty(&match fallback_username_var {
+            Some(fallback) => vec![username_var, fallback],
+            None => vec![username_var],
+        })?;
+    let password =
+        crate::application::config::env::first_non_empty(&match fallback_password_var {
+            Some(fallback) => vec![password_var, fallback],
+            None => vec![password_var],
+        })?;
     Some(SurrealAuth { username, password })
 }

@@ -120,6 +120,7 @@ async fn audit_capture_race_memory() {
 async fn audit_capture_race_surreal() {
     capture_race(Runtime::surreal().await).await;
 }
+#[allow(clippy::disallowed_methods)]
 async fn replay_edge_race(rt: Runtime) {
     let s = rt.services();
     let id = "retry-edge-race";

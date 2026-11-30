@@ -16,12 +16,9 @@ pub struct LocusContextWriter {
 impl LocusContextWriter {
     pub fn new(memory: Arc<LocusMemoryStore>) -> Self {
         let validator = Arc::new(TreeSitterValidator::new());
-        let service = StoreContextService::new(
-            memory.node_store.clone(),
-            validator,
-            SttpNodeParser::new(),
-        )
-        .with_semantic_index(memory.semantic_index.clone());
+        let service =
+            StoreContextService::new(memory.node_store.clone(), validator, SttpNodeParser::new())
+                .with_semantic_index(memory.semantic_index.clone());
         Self {
             service: Arc::new(service),
         }

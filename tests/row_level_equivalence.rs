@@ -1,6 +1,7 @@
 //! The in-memory transitions are the reference. The same operation sequence must
 //! leave native SQLite and the Durable Object executor in the same observable state.
 #![cfg(feature = "sqlite")]
+#![allow(clippy::disallowed_methods)]
 use chrono::{DateTime, Duration, Utc};
 use stasis::application::runtime::in_memory_runtime::InMemoryRuntime;
 use stasis::application::runtime::retention::RetentionPolicy;
@@ -146,6 +147,7 @@ fn outcome(kind: u8) -> JobExecutionOutcome {
             message: "again".into(),
             execution_id: None,
             diagnostics: None,
+            retry_after_ms: None,
         },
         _ => JobExecutionOutcome::FatalFailure {
             message: "stop".into(),

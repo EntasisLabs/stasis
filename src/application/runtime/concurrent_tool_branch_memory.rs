@@ -5,8 +5,8 @@ use crate::application::runtime::identity_context_compiler::{
     load_identity_context_summary, prepend_identity_snapshot,
 };
 use crate::application::runtime::memory_persistence_helpers::{
-    SttpPromptNodeFormat, memory_query_fingerprint, memory_query_id, should_store,
-    render_prompt_response_sttp_node,
+    SttpPromptNodeFormat, memory_query_fingerprint, memory_query_id,
+    render_prompt_response_sttp_node, should_store,
 };
 use crate::application::runtime::memory_recall_context_compiler::prepend_memory_recall_context;
 use crate::application::runtime::memory_recall_request_builder::build_memory_recall_request;
@@ -46,12 +46,8 @@ pub async fn prepare_concurrent_tool_branch(
     rendered_prompt: &str,
     memory_policy: Option<&MemoryPolicyPayload>,
 ) -> PreparedConcurrentToolBranch {
-    let (identity_summary, identity_error) = load_identity_context_summary(
-        identity_memory_store,
-        correlation_id,
-        policy_profile,
-    )
-    .await;
+    let (identity_summary, identity_error) =
+        load_identity_context_summary(identity_memory_store, correlation_id, policy_profile).await;
 
     let mut effective_user_prompt =
         prepend_identity_snapshot(rendered_prompt, identity_summary.as_deref());
@@ -72,7 +68,8 @@ pub async fn prepare_concurrent_tool_branch(
 
         match reader.recall(&recall_request).await {
             Ok(response) => {
-                effective_user_prompt = prepend_memory_recall_context(&effective_user_prompt, &response);
+                effective_user_prompt =
+                    prepend_memory_recall_context(&effective_user_prompt, &response);
                 memory_recall = Some(response);
             }
             Err(err) => memory_recall_error = Some(err.to_string()),

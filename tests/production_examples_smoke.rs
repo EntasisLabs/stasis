@@ -101,7 +101,7 @@ async fn production_example_dry_run_jobs_enqueue_without_provider() {
 async fn surreal_mem_runtime_profile_boots_for_smoke() {
     let runtime = RuntimeSdk::from_builder(
         StasisRuntimeBuilder::new(RuntimeBackend::surreal_mem("ci-smoke", "runtime"))
-        .with_locus_memory(),
+            .with_locus_memory(),
     )
     .await
     .expect("surreal-mem runtime should initialize");

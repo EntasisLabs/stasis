@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 // Run the byte-identical independent production-path probe against fresh product sources.
 include!("support/native_review_fixtures.rs");
 review_fixtures!(
@@ -599,7 +600,8 @@ async fn actual_kv_retired_wait_and_continuation_restart() {
         db.use_ns("incarnation").use_db("reopen").await.unwrap();
         db
     }
-    let root = std::env::temp_dir().join("stasis-store-runtime-safety-regressions")
+    let root = std::env::temp_dir()
+        .join("stasis-store-runtime-safety-regressions")
         .join(format!(
             "incarnation-kv-{}",
             std::time::SystemTime::now()

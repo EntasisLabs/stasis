@@ -1,5 +1,6 @@
 use stasis::application::composition::surreal_backend_config::{
-    resolve_surreal_auth_from_env, resolve_surreal_database_from_env, resolve_surreal_namespace_from_env,
+    resolve_surreal_auth_from_env, resolve_surreal_database_from_env,
+    resolve_surreal_namespace_from_env,
 };
 use stasis::domain::errors::{Result, StasisError};
 use stasis::prelude::{RuntimeBackend, RuntimeSdk, StasisRuntimeBuilder, SurrealAuth};
@@ -131,7 +132,8 @@ async fn main() -> Result<()> {
     let backend = resolve_runtime_backend_from_env()?;
     let backend_summary = describe_backend(&backend);
 
-    let runtime = RuntimeSdk::from_builder(StasisRuntimeBuilder::new(backend).with_locus_memory()).await?;
+    let runtime =
+        RuntimeSdk::from_builder(StasisRuntimeBuilder::new(backend).with_locus_memory()).await?;
 
     println!("runtime backend profile initialized: {backend_summary}");
 

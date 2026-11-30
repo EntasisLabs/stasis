@@ -54,6 +54,10 @@ pub enum JobExecutionOutcome {
         message: String,
         execution_id: Option<String>,
         diagnostics: Option<String>,
+        /// When set, the next attempt is scheduled this many milliseconds after the
+        /// commit clock. `None` keeps the job's backoff policy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
     },
     FatalFailure {
         message: String,

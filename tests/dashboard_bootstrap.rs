@@ -1,6 +1,6 @@
 use stasis::dashboard::{
-    build_dashboard_query_service, DashboardBootstrapOptions, DashboardQueryService,
-    WorkflowSaveRequest,
+    DashboardBootstrapOptions, DashboardQueryService, WorkflowSaveRequest,
+    build_dashboard_query_service,
 };
 
 fn valid_workflow_source() -> &'static str {
@@ -53,7 +53,10 @@ async fn dashboard_bootstrap_workflow_execute_runs_saved_grapheme_job() {
         .leased_job_id
         .expect("workflow execute should enqueue and lease a grapheme job");
 
-    let jobs = service.jobs_stream().await.expect("jobs stream should load");
+    let jobs = service
+        .jobs_stream()
+        .await
+        .expect("jobs stream should load");
     let job = jobs
         .items
         .iter()

@@ -56,8 +56,9 @@ impl GraphemeTextOpsJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<TextOpsPayload, String> {
-        let payload: TextOpsPayload = serde_json::from_str(raw)
-            .map_err(|err| format!("policy violation: invalid textops payload json: {err}"))?;
+        let payload: TextOpsPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw)
+                .map_err(|err| format!("policy violation: invalid textops payload json: {err}"))?;
 
         if payload.text.trim().is_empty() {
             return Err("policy violation: textops payload.text must be non-empty".to_string());
@@ -155,9 +156,7 @@ impl GraphemeTextOpsJobHandler {
     }
 
     fn build_inline_source(message: &str) -> String {
-        let cleaned = message
-            .replace('"', "'")
-            .replace(['\n', '\r'], " ");
+        let cleaned = message.replace('"', "'").replace(['\n', '\r'], " ");
 
         format!(
             "import core from \"grapheme/core\"\n\nquery TextOps {{\n  core.echo(message: \"{}\") {{\n    state {{ current }}\n  }}\n}}\n",

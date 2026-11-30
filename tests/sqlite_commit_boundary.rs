@@ -1,6 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Publication must still be owned when SQL finishes writing, not only when
 //! the memory transition begins. This fixture advances the trusted clock in exec.
+#![allow(clippy::disallowed_methods)]
 use chrono::{DateTime, Duration, Utc};
 use stasis::domain::{
     errors::Result,

@@ -133,9 +133,7 @@ impl<T: OpenAiHttpTransport> OpenAiHttpGateway<T> {
     /// POST a Chat Completions JSON body (used by [`super::openai_http_chat_client`]).
     pub async fn post_chat_completions(&self, body: Value) -> Result<Value> {
         let url = chat_completions_url(&self.base_url);
-        self.transport
-            .post_json(&url, &self.api_key, body)
-            .await
+        self.transport.post_json(&url, &self.api_key, body).await
     }
 }
 

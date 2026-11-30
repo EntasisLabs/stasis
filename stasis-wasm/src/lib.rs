@@ -443,6 +443,7 @@ impl StasisWasmClient {
 
         let runtime = RuntimeSdk::from_builder(
             StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+                .with_ai()
                 .with_chat_client(chat)
                 .with_locus_memory()
                 .with_memory_context_reader(reader.clone())
@@ -808,9 +809,7 @@ impl StasisWasmClient {
         session_id: Option<String>,
     ) -> Result<String, JsValue> {
         let tool_input = match tool_input_json {
-            Some(raw) if !raw.trim().is_empty() => {
-                serde_json::from_str(&raw).map_err(|err| js_err(err))?
-            }
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw).map_err(js_err)?,
             _ => Value::Null,
         };
         self.enqueue_tool_loop_inner(

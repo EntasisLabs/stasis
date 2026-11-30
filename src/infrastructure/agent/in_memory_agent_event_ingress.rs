@@ -101,7 +101,7 @@ impl AgentEventIngress for InMemoryAgentEventIngress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::agent::envelope::{AgentEnvelopeKind, AGENT_ENVELOPE_SCHEMA_VERSION_V1};
+    use crate::domain::agent::envelope::{AGENT_ENVELOPE_SCHEMA_VERSION_V1, AgentEnvelopeKind};
     use crate::ports::outbound::agent::AgentEventIngress;
     use chrono::Utc;
     use serde_json::json;

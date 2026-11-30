@@ -82,9 +82,10 @@ impl HandoffPatternJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<HandoffPatternJobPayload, String> {
-        let payload: HandoffPatternJobPayload = serde_json::from_str(raw).map_err(|err| {
-            format!("policy violation: invalid handoff-pattern payload json: {err}")
-        })?;
+        let payload: HandoffPatternJobPayload =
+            crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
+                format!("policy violation: invalid handoff-pattern payload json: {err}")
+            })?;
 
         if payload.initial_user_prompt.trim().is_empty() {
             return Err(

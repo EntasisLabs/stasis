@@ -1,4 +1,5 @@
 //! Safety assertions converted from the archived defect-positive audit probes.
+#![allow(clippy::disallowed_methods)]
 use chrono::{Duration, Utc};
 use stasis::application::runtime::{
     in_memory_runtime::InMemoryRuntime,

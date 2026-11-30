@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::env;
 use std::fs;
 use std::sync::Arc;
@@ -3746,6 +3747,7 @@ async fn surreal_memory_recall_job_handler_executes_and_emits_diagnostics() {
 #[tokio::test]
 async fn in_memory_runtime_builder_with_memory_operations_registers_memory_schema_handler() {
     let builder = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(ScriptedChatClient::new(vec![])))
         .with_memory_context_reader(Arc::new(MockMemoryContextReader {
             response: MemoryRecallResponse::default(),
@@ -3798,6 +3800,7 @@ async fn in_memory_runtime_builder_with_memory_operations_registers_memory_schem
 #[tokio::test]
 async fn in_memory_runtime_builder_without_memory_operation_handlers_dead_letters_memory_job() {
     let builder = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(ScriptedChatClient::new(vec![])))
         .with_memory_context_reader(Arc::new(MockMemoryContextReader {
             response: MemoryRecallResponse::default(),
@@ -3865,6 +3868,7 @@ async fn in_memory_runtime_builder_without_memory_operation_handlers_dead_letter
 #[tokio::test]
 async fn in_memory_runtime_builder_with_locus_memory_registers_memory_schema_handler() {
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(ScriptedChatClient::new(vec![])))
         .with_locus_memory()
         .without_grapheme_handlers()
@@ -3941,6 +3945,7 @@ async fn surreal_kv_runtime_builder_with_locus_memory_registers_memory_schema_ha
         "test",
         format!("runtime_backend_parity_locus_kv_{nanos}"),
     ))
+    .with_ai()
     .with_chat_client(Arc::new(ScriptedChatClient::new(vec![])))
     .with_locus_memory()
     .without_grapheme_handlers()
@@ -4023,6 +4028,7 @@ async fn surreal_ws_runtime_builder_with_locus_memory_registers_memory_schema_ha
         "test",
         format!("runtime_backend_parity_locus_ws_{nanos}"),
     ))
+    .with_ai()
     .with_chat_client(Arc::new(ScriptedChatClient::new(vec![])))
     .with_locus_memory()
     .without_grapheme_handlers()
@@ -4076,6 +4082,7 @@ async fn in_memory_runtime_builder_middleware_chain_enables_cache_telemetry_and_
     let interceptor = Arc::new(RecordingToolCallInterceptor::default());
 
     let builder = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(chat_client.clone())
         .with_chat_middleware(
             ToolCallInterceptionChatMiddleware::new(interceptor.clone())
@@ -4180,6 +4187,7 @@ async fn surreal_runtime_builder_middleware_chain_enables_cache_telemetry_and_in
         "test",
         "runtime_backend_parity_middleware_chain",
     ))
+    .with_ai()
     .with_chat_client(chat_client.clone())
     .with_chat_middleware(
         ToolCallInterceptionChatMiddleware::new(interceptor.clone()).with_metrics(metrics.clone()),
@@ -4275,6 +4283,7 @@ async fn surreal_runtime_builder_middleware_chain_enables_cache_telemetry_and_in
 async fn in_memory_orchestration_sequential_pattern_executes_all_stages() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(PlainScriptedChatClient::new(vec![
             "stage-1-output".to_string(),
             "stage-2-output".to_string(),
@@ -4380,6 +4389,7 @@ async fn surreal_orchestration_sequential_pattern_policy_violation_dead_letters_
         "test",
         "runtime_backend_parity_orchestration_sequential_failure",
     ))
+    .with_ai()
     .with_chat_client(Arc::new(PlainScriptedChatClient::new(vec![
         "unused".to_string(),
     ])))
@@ -4465,6 +4475,7 @@ async fn surreal_orchestration_concurrent_pattern_executes_all_branches() {
         "test",
         "runtime_backend_parity_orchestration_concurrent_success",
     ))
+    .with_ai()
     .with_chat_client(Arc::new(EchoPromptChatClient))
     .without_grapheme_handlers()
     .without_prompt_handler()
@@ -4584,6 +4595,7 @@ async fn surreal_orchestration_concurrent_pattern_executes_all_branches() {
 async fn in_memory_orchestration_concurrent_pattern_policy_violation_dead_letters_job() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -4661,6 +4673,7 @@ async fn in_memory_orchestration_concurrent_pattern_persists_branch_thread_linea
     let now = Utc::now();
     let thread_store = Arc::new(InMemoryThreadStore::default());
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_thread_store(thread_store.clone())
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
@@ -4761,6 +4774,7 @@ async fn in_memory_orchestration_concurrent_pattern_persists_branch_thread_linea
 async fn in_memory_orchestration_concurrent_mixed_tool_and_prompt_branches() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(BranchAwareConcurrentTestClient))
         .with_tool(MockWebSearchTool)
         .expect("tool should register")
@@ -4867,6 +4881,7 @@ async fn in_memory_orchestration_concurrent_tool_loop_branch_recalls_and_stores_
     });
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_memory_context_reader(memory_reader)
         .with_memory_context_writer(memory_writer)
         .with_chat_client(Arc::new(BranchAwareConcurrentTestClient))
@@ -4961,6 +4976,7 @@ async fn in_memory_concurrent_branch_reasoning_effort() {
     let captured_options = chat_client.captured_options.clone();
 
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(chat_client)
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -5032,6 +5048,7 @@ async fn in_memory_concurrent_branch_reasoning_effort() {
 async fn in_memory_orchestration_concurrent_tool_loop_branch_missing_tool_name_rejects() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -5109,6 +5126,7 @@ async fn in_memory_orchestration_concurrent_tool_loop_branch_missing_tool_name_r
 async fn in_memory_orchestration_handoff_pattern_executes_turns_and_emits_transitions() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(PlainScriptedChatClient::new(vec![
             "agent-alpha output".to_string(),
             "agent-beta output".to_string(),
@@ -5225,6 +5243,7 @@ async fn surreal_orchestration_handoff_pattern_policy_violation_dead_letters_job
         "test",
         "runtime_backend_parity_orchestration_handoff_failure",
     ))
+    .with_ai()
     .with_chat_client(Arc::new(EchoPromptChatClient))
     .without_grapheme_handlers()
     .without_prompt_handler()
@@ -5305,6 +5324,7 @@ async fn surreal_orchestration_handoff_pattern_policy_violation_dead_letters_job
 async fn in_memory_orchestration_orchestrator_pattern_selects_matching_route() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -5415,6 +5435,7 @@ async fn surreal_orchestration_orchestrator_pattern_policy_violation_dead_letter
         "test",
         "runtime_backend_parity_orchestration_orchestrator_failure",
     ))
+    .with_ai()
     .with_chat_client(Arc::new(EchoPromptChatClient))
     .without_grapheme_handlers()
     .without_prompt_handler()
@@ -7814,6 +7835,7 @@ async fn lineage_investigator_requires_selector() {
 async fn lineage_investigator_filters_by_branch_thread_and_includes_ancestry() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -7933,6 +7955,7 @@ async fn lineage_investigator_filters_by_branch_thread_and_includes_ancestry() {
 async fn lineage_investigator_root_thread_selector_expands_descendants_in_memory() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -8057,6 +8080,7 @@ async fn lineage_investigator_root_thread_selector_expands_descendants_surreal()
         "test",
         "runtime_backend_parity_lineage_root_expand_surreal",
     ))
+    .with_ai()
     .with_chat_client(Arc::new(EchoPromptChatClient))
     .without_grapheme_handlers()
     .without_prompt_handler()
@@ -8178,6 +8202,7 @@ async fn lineage_investigator_root_thread_selector_expands_descendants_surreal()
 async fn in_memory_orchestration_handlers_emit_standard_success_diagnostics() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()
@@ -8352,6 +8377,7 @@ async fn in_memory_orchestration_handlers_emit_standard_success_diagnostics() {
 async fn in_memory_orchestration_handlers_emit_standard_policy_violation_diagnostics() {
     let now = Utc::now();
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
         .with_chat_client(Arc::new(EchoPromptChatClient))
         .without_grapheme_handlers()
         .without_prompt_handler()

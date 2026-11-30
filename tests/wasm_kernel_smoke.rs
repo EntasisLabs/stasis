@@ -217,6 +217,7 @@ async fn locus_memory_store_then_recall_job() {
 
     let runtime = RuntimeSdk::from_builder(
         StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+            .with_ai()
             .with_memory_context_reader(Arc::new(LocusContextReader::new(memory.clone())))
             .with_memory_context_writer(Arc::new(writer))
             .with_memory_operations(Arc::new(LocusMemoryOperations::new(memory, None)))

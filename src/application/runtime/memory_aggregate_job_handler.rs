@@ -4,10 +4,10 @@ use serde_json::json;
 
 use crate::application::orchestration::runtime_job_payloads::MemoryAggregateJobPayload;
 use crate::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
+use crate::application::runtime::memory_job_request_helpers::memory_scope_from_fields;
 use crate::application::runtime::memory_operation_job_outcome_helpers::{
     operation_failure, operation_success, policy_violation_failure,
 };
-use crate::application::runtime::memory_job_request_helpers::memory_scope_from_fields;
 use crate::domain::errors::Result;
 use crate::domain::runtime::job::Job;
 use crate::ports::outbound::memory::memory_models::MemoryAggregateRequest;
@@ -23,7 +23,7 @@ impl MemoryAggregateJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<MemoryAggregateJobPayload, String> {
-        serde_json::from_str(raw).map_err(|err| {
+        crate::application::runtime::typed_job::decode_typed_or_raw(raw).map_err(|err| {
             format!("policy violation: invalid memory-aggregate payload json: {err}")
         })
     }
@@ -39,7 +39,9 @@ impl JobHandler for MemoryAggregateJobHandler {
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
         let payload = match Self::parse_payload(&job.payload_ref) {
             Ok(payload) => payload,
-            Err(message) => return Ok(policy_violation_failure("stasis-memory-aggregate", message)),
+            Err(message) => {
+                return Ok(policy_violation_failure("stasis-memory-aggregate", message));
+            }
         };
 
         let request = MemoryAggregateRequest {
@@ -64,7 +66,10 @@ impl JobHandler for MemoryAggregateJobHandler {
                     "scanned_nodes": result.scanned_nodes,
                 }),
             )),
-            Err(err) => Ok(operation_failure("stasis-memory-aggregate", err.to_string())),
+            Err(err) => Ok(operation_failure(
+                "stasis-memory-aggregate",
+                err.to_string(),
+            )),
         }
     }
 }

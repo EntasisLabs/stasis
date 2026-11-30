@@ -24,6 +24,12 @@ use crate::ports::outbound::runtime::outbox_store::OutboxStore;
 
 #[derive(Debug)]
 pub enum JobConsumeError {
+    /// Run the job again. `after` replaces the backoff delay. `None` uses the job's retry policy.
+    /// The attempt still counts, and the job dead-letters when attempts are exhausted.
+    Retry {
+        after: Option<Duration>,
+        message: String,
+    },
     Deferred {
         scheduled_at: DateTime<Utc>,
         message: String,
@@ -34,15 +40,44 @@ pub enum JobConsumeError {
     Port(StasisError),
 }
 
+impl JobConsumeError {
+    pub fn retry(message: impl std::fmt::Display) -> Self {
+        Self::Retry {
+            after: None,
+            message: message.to_string(),
+        }
+    }
+
+    pub fn retry_after(after: Duration, message: impl std::fmt::Display) -> Self {
+        Self::Retry {
+            after: Some(after),
+            message: message.to_string(),
+        }
+    }
+}
+
 impl From<StasisError> for JobConsumeError {
     fn from(value: StasisError) -> Self {
         Self::Port(value)
     }
 }
 
+impl From<anyhow::Error> for JobConsumeError {
+    fn from(value: anyhow::Error) -> Self {
+        match value.downcast::<JobConsumeError>() {
+            Ok(err) => err,
+            Err(err) => match err.downcast::<StasisError>() {
+                Ok(err) => Self::Port(err),
+                Err(err) => Self::retry(err),
+            },
+        }
+    }
+}
+
 impl std::fmt::Display for JobConsumeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Retry { message, .. } => write!(f, "{message}"),
             Self::Deferred { message, .. } => write!(f, "deferred: {message}"),
             Self::Fatal(message) => write!(f, "{message}"),
             Self::Timeout(message) => write!(f, "{message}"),
@@ -53,6 +88,33 @@ impl std::fmt::Display for JobConsumeError {
 }
 
 impl std::error::Error for JobConsumeError {}
+
+#[cfg(test)]
+mod consume_error_tests {
+    use super::{JobConsumeError, JobResult};
+
+    fn boom() -> anyhow::Result<()> {
+        Err(anyhow::anyhow!("gateway down"))
+    }
+
+    fn consume() -> JobResult<()> {
+        boom()?;
+        Ok(())
+    }
+
+    #[test]
+    fn anyhow_question_mark_is_a_retry() {
+        match consume() {
+            Err(JobConsumeError::Retry {
+                after: None,
+                message,
+            }) => {
+                assert!(message.contains("gateway down"));
+            }
+            other => panic!("expected retry, got {other:?}"),
+        }
+    }
+}
 
 pub type JobResult<T> = std::result::Result<T, JobConsumeError>;
 

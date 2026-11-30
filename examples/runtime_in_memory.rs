@@ -1,10 +1,10 @@
-use chrono::Utc;
 use stasis::sdk_prelude::{BackoffPolicy, NewJob, RuntimeBackend, RuntimeFactory, RuntimeSdk};
 
 #[tokio::main]
 async fn main() -> stasis::sdk_prelude::Result<()> {
     let runtime = RuntimeFactory::build(RuntimeBackend::InMemory).await?;
     let sdk = RuntimeSdk::new(runtime);
+    let now = sdk.clock().now();
 
     sdk.enqueue(NewJob {
         id: "job-1".into(),
@@ -17,9 +17,11 @@ async fn main() -> stasis::sdk_prelude::Result<()> {
         correlation_id: "corr-1".into(),
         causation_id: "cause-1".into(),
         trace_id: "trace-1".into(),
-        input_provenance: Some(stasis::domain::runtime::provenance::ProvenanceRef::sttp("sttp:demo:1")),
+        input_provenance: Some(stasis::domain::runtime::provenance::ProvenanceRef::sttp(
+            "sttp:demo:1",
+        )),
         placement: stasis::domain::runtime::placement::PlacementConstraints::default(),
-        scheduled_at: Utc::now(),
+        scheduled_at: now,
         backoff_policy: BackoffPolicy::default(),
     })
     .await?;

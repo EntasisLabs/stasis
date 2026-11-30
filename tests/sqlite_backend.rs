@@ -1,4 +1,5 @@
 #![cfg(feature = "sqlite")]
+#![allow(clippy::disallowed_methods)]
 
 //! SQLite runtime coverage that the shared in-memory suites do not exercise:
 //! file reopen, migration replay, and inbound idempotency on a private database.
@@ -149,7 +150,9 @@ async fn sqlite_memory_runtime_dedupes_inbound_and_fences_leases() {
         .renew_lease(
             "widget",
             "owner-a",
-            stasis::domain::runtime::resource_lease::FencingToken(lease.fencing_token.0.saturating_sub(1)),
+            stasis::domain::runtime::resource_lease::FencingToken(
+                lease.fencing_token.0.saturating_sub(1),
+            ),
             Duration::from_secs(30),
         )
         .await;

@@ -4,10 +4,10 @@ use serde_json::json;
 
 use crate::application::orchestration::runtime_job_payloads::MemoryRollupJobPayload;
 use crate::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
+use crate::application::runtime::memory_job_request_helpers::memory_scope_from_fields;
 use crate::application::runtime::memory_operation_job_outcome_helpers::{
     operation_failure, operation_success, policy_violation_failure,
 };
-use crate::application::runtime::memory_job_request_helpers::memory_scope_from_fields;
 use crate::domain::errors::Result;
 use crate::domain::runtime::job::Job;
 use crate::ports::outbound::memory::memory_models::MemoryRollupRequest;
@@ -23,7 +23,7 @@ impl MemoryRollupJobHandler {
     }
 
     fn parse_payload(raw: &str) -> std::result::Result<MemoryRollupJobPayload, String> {
-        serde_json::from_str(raw)
+        crate::application::runtime::typed_job::decode_typed_or_raw(raw)
             .map_err(|err| format!("policy violation: invalid memory-rollup payload json: {err}"))
     }
 }

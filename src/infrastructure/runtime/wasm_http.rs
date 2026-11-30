@@ -16,9 +16,10 @@ pub async fn send_collecting(
             .await
             .map_err(|err| StasisError::PortFailure(format!("http request failed: {err}")))?;
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|err| {
-            StasisError::PortFailure(format!("http response body failed: {err}"))
-        })?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|err| StasisError::PortFailure(format!("http response body failed: {err}")))?;
         Ok((status, bytes.to_vec()))
     }
 

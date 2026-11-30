@@ -7,8 +7,8 @@ use cron::Schedule;
 use crate::error::StasisdError;
 use crate::job_types::is_known_job_type;
 use crate::model::{
-    DesiredState, StasisdDocument, StasisdEndpoint, StasisdMcpGateway, StasisdMcpGatewayTransport,
-    StasisdSchedule, MAX_PAYLOAD_BYTES,
+    DesiredState, MAX_PAYLOAD_BYTES, StasisdDocument, StasisdEndpoint, StasisdMcpGateway,
+    StasisdMcpGatewayTransport, StasisdSchedule,
 };
 
 pub fn validate_document(document: &StasisdDocument) -> Result<(), StasisdError> {
@@ -100,8 +100,7 @@ pub fn validate_desired_state(desired: &DesiredState) -> Result<(), Vec<StasisdE
 
     // Cross-document participant refs against the global endpoint/gateway sets.
     if errors.is_empty() {
-        let endpoint_ids: HashSet<&str> =
-            desired.endpoints.iter().map(|e| e.id.as_str()).collect();
+        let endpoint_ids: HashSet<&str> = desired.endpoints.iter().map(|e| e.id.as_str()).collect();
         let gateway_ids: HashSet<&str> =
             desired.mcp_gateways.iter().map(|g| g.id.as_str()).collect();
         for schedule in &desired.schedules {
@@ -297,7 +296,10 @@ fn validate_schedule_participant_refs(
 
     // Agent session participants may declare kind=external + endpoint_ref.
     if schedule.job_type == "workflow.stasis.agent_session" {
-        let Some(participants) = schedule.payload.get("participants").and_then(|v| v.as_array())
+        let Some(participants) = schedule
+            .payload
+            .get("participants")
+            .and_then(|v| v.as_array())
         else {
             return Ok(());
         };
@@ -325,9 +327,7 @@ fn validate_schedule_participant_refs(
                     schedule.id
                 )));
             }
-            if let Some(gateway_ref) = participant
-                .get("mcp_gateway_ref")
-                .and_then(|v| v.as_str())
+            if let Some(gateway_ref) = participant.get("mcp_gateway_ref").and_then(|v| v.as_str())
                 && !gateway_ids.contains(gateway_ref)
             {
                 return Err(StasisdError::Validation(format!(
@@ -387,7 +387,12 @@ mod tests {
     fn rejects_empty_id_and_colon() {
         let mut s = valid_schedule("x");
         s.id.clear();
-        assert!(validate_schedule(&s).unwrap_err().to_string().contains("empty"));
+        assert!(
+            validate_schedule(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
         s.id = "stasisd:x".into();
         assert!(validate_schedule(&s).unwrap_err().to_string().contains(':'));
     }
@@ -396,13 +401,28 @@ mod tests {
     fn rejects_unknown_job_type_and_bad_cron_tz() {
         let mut s = valid_schedule("x");
         s.job_type = "workflow.nope".into();
-        assert!(validate_schedule(&s).unwrap_err().to_string().contains("unknown job_type"));
+        assert!(
+            validate_schedule(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown job_type")
+        );
         s = valid_schedule("x");
         s.cron = "not-a-cron".into();
-        assert!(validate_schedule(&s).unwrap_err().to_string().contains("invalid cron"));
+        assert!(
+            validate_schedule(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid cron")
+        );
         s = valid_schedule("x");
         s.timezone = "Not/AZone".into();
-        assert!(validate_schedule(&s).unwrap_err().to_string().contains("timezone"));
+        assert!(
+            validate_schedule(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("timezone")
+        );
     }
 
     #[test]
@@ -414,8 +434,13 @@ mod tests {
         s.max_attempts = 0;
         assert!(validate_schedule(&s).is_err());
         s = valid_schedule("x");
-        s.payload = json!( "x".repeat(MAX_PAYLOAD_BYTES + 1) );
-        assert!(validate_schedule(&s).unwrap_err().to_string().contains("payload exceeds"));
+        s.payload = json!("x".repeat(MAX_PAYLOAD_BYTES + 1));
+        assert!(
+            validate_schedule(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("payload exceeds")
+        );
     }
 
     #[test]
@@ -438,10 +463,12 @@ mod tests {
             endpoints: vec![],
             mcp_gateways: vec![],
         };
-        assert!(validate_document(&doc)
-            .unwrap_err()
-            .to_string()
-            .contains("requires endpoint_ref"));
+        assert!(
+            validate_document(&doc)
+                .unwrap_err()
+                .to_string()
+                .contains("requires endpoint_ref")
+        );
 
         schedule.payload = json!({
             "initial_user_prompt": "hi",
@@ -460,10 +487,12 @@ mod tests {
             endpoints: vec![valid_endpoint("fake")],
             mcp_gateways: vec![],
         };
-        assert!(validate_document(&doc)
-            .unwrap_err()
-            .to_string()
-            .contains("unknown endpoint_ref"));
+        assert!(
+            validate_document(&doc)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown endpoint_ref")
+        );
     }
 
     #[test]
@@ -478,10 +507,12 @@ mod tests {
             export_allowlist: vec![],
             metadata: json!({}),
         };
-        assert!(validate_mcp_gateway(&gateway)
-            .unwrap_err()
-            .to_string()
-            .contains("requires command"));
+        assert!(
+            validate_mcp_gateway(&gateway)
+                .unwrap_err()
+                .to_string()
+                .contains("requires command")
+        );
     }
 
     #[test]

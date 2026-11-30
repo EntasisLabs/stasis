@@ -238,8 +238,12 @@ fn runtime_builder_registers_orchestration_pattern_handlers_by_default() {
     let builder_source = include_str!("../src/application/runtime/stasis_runtime_builder.rs");
 
     assert!(
-        builder_source.contains("include_orchestration_pattern_handlers: true"),
-        "runtime builder must enable orchestration pattern handlers by default"
+        builder_source.contains("include_orchestration_pattern_handlers: cfg!(feature = \"ai\")"),
+        "orchestration handlers register by default only with the ai feature"
+    );
+    assert!(
+        builder_source.contains("self.include_orchestration_pattern_handlers = true"),
+        "with_ai must turn orchestration handlers on"
     );
     assert!(
         builder_source.contains("without_orchestration_pattern_handlers"),

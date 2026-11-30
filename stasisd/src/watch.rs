@@ -30,23 +30,24 @@ impl ConfigWatcher {
             None
         };
 
-        let mut watcher = notify::recommended_watcher(move |result: Result<Event, notify::Error>| {
-            let Ok(event) = result else {
-                return;
-            };
-            if !is_interesting_event(&event.kind) {
-                return;
-            }
-            if let Some(file) = &filter_file {
-                if !event.paths.iter().any(|p| p == file) {
+        let mut watcher =
+            notify::recommended_watcher(move |result: Result<Event, notify::Error>| {
+                let Ok(event) = result else {
+                    return;
+                };
+                if !is_interesting_event(&event.kind) {
                     return;
                 }
-            } else if !event.paths.iter().any(|p| is_config_path(p)) {
-                return;
-            }
-            let _ = tx.send(());
-        })
-        .map_err(|err| StasisdError::Runtime(format!("failed to start watcher: {err}")))?;
+                if let Some(file) = &filter_file {
+                    if !event.paths.iter().any(|p| p == file) {
+                        return;
+                    }
+                } else if !event.paths.iter().any(|p| is_config_path(p)) {
+                    return;
+                }
+                let _ = tx.send(());
+            })
+            .map_err(|err| StasisdError::Runtime(format!("failed to start watcher: {err}")))?;
 
         watcher
             .watch(&watch_root, RecursiveMode::NonRecursive)

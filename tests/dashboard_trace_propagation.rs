@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -5,7 +6,7 @@ use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use stasis::application::runtime::in_memory_runtime::InMemoryRuntime;
 use stasis::application::telemetry::request_context::{scope_inbound_trace, trace_id_for_enqueue};
-use stasis::dashboard::{router, DashboardState, RuntimeDashboardQueryService};
+use stasis::dashboard::{DashboardState, RuntimeDashboardQueryService, router};
 use stasis::domain::runtime::job::JobState;
 use stasis::domain::runtime::recurring::RecurringDefinition;
 use stasis::infrastructure::runtime::composite_control_plane_store::CompositeControlPlaneStore;
@@ -50,10 +51,12 @@ async fn dashboard_materialize_propagates_traceparent_to_enqueued_jobs() {
     let cluster_store = InMemoryClusterNodeStore::default();
     let status_store = Arc::new(InMemoryEndpointDeliveryStatusStore::default());
     let control_store = CompositeControlPlaneStore::new(endpoint_store, cluster_store);
-    let control_plane =
-        ControlPlaneSdk::new_with_status_store(control_store, status_store.clone());
+    let control_plane = ControlPlaneSdk::new_with_status_store(control_store, status_store.clone());
 
-    let service = Arc::new(RuntimeDashboardQueryService::new(runtime.clone(), control_plane));
+    let service = Arc::new(RuntimeDashboardQueryService::new(
+        runtime.clone(),
+        control_plane,
+    ));
     let app = router(DashboardState::new(service));
 
     let response = app

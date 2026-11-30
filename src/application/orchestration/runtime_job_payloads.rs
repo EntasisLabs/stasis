@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::domain::errors::{Result, StasisError};
+use crate::domain::runtime::typed_contract::StasisJob;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -625,3 +626,53 @@ impl MemoryGraphJobPayload {
         })
     }
 }
+
+macro_rules! builtin_job {
+    ($ty:ty, $name:literal) => {
+        impl StasisJob for $ty {
+            const NAME: &'static str = $name;
+            const VERSION: u32 = 1;
+            type Output = ();
+        }
+    };
+}
+
+builtin_job!(PromptJobPayload, "workflow.stasis.prompt");
+builtin_job!(ToolLoopJobPayload, "workflow.stasis.tool_loop");
+builtin_job!(AgentTurnJobPayload, "workflow.stasis.agent_turn");
+builtin_job!(AgentSessionJobPayload, "workflow.stasis.agent_session");
+builtin_job!(
+    AgentTurnWaitableJobPayload,
+    "workflow.stasis.agent_turn.waitable"
+);
+builtin_job!(MemoryRecallJobPayload, "workflow.stasis.memory.recall");
+builtin_job!(MemoryFindJobPayload, "workflow.stasis.memory.find");
+builtin_job!(
+    MemoryAggregateJobPayload,
+    "workflow.stasis.memory.aggregate"
+);
+builtin_job!(
+    MemoryTransformJobPayload,
+    "workflow.stasis.memory.transform"
+);
+builtin_job!(MemoryRollupJobPayload, "workflow.stasis.memory.rollup");
+builtin_job!(MemorySchemaJobPayload, "workflow.stasis.memory.schema");
+builtin_job!(MemoryEvictJobPayload, "workflow.stasis.memory.evict");
+builtin_job!(MemoryReflexJobPayload, "workflow.stasis.memory.reflex");
+builtin_job!(MemoryGraphJobPayload, "workflow.stasis.memory.graph");
+builtin_job!(
+    SequentialPatternJobPayload,
+    "workflow.stasis.orchestration.sequential"
+);
+builtin_job!(
+    ConcurrentPatternJobPayload,
+    "workflow.stasis.orchestration.concurrent"
+);
+builtin_job!(
+    HandoffPatternJobPayload,
+    "workflow.stasis.orchestration.handoff"
+);
+builtin_job!(
+    OrchestratorPatternJobPayload,
+    "workflow.stasis.orchestration.orchestrator"
+);
