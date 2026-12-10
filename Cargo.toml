@@ -170,11 +170,14 @@ stasis-macros = { package = "stasis-rs-macros", version = "0.1.0", path = "stasi
 opentelemetry = { version = "0.29", optional = true }
 opentelemetry_sdk = { version = "0.29", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.29", features = ["grpc-tonic", "metrics"], optional = true }
-# 3.3.x inflates async state enough to overflow the default 2 MiB test thread
-# on the Surreal runtime paths. 3.0.5 is the release this tree already runs.
-# grapheme-stdlib's `^3.0.5` requirement still resolves here.
-surrealdb = { version = "=3.0.5", default-features = false, optional = true }
-surrealdb-types = { version = "=3.0.5", optional = true }
+# 4.1.0 (2026-12-08). 3.3.x grew async state enough to overflow the default
+# 2 MiB test thread on the Surreal runtime paths; 4.1.0 fixes that SDK overflow
+# for a schema statement after `use_ns` / `use_db` on a default-size thread.
+# grapheme-stdlib 0.7.2 still requires `surrealdb` `^3.0.5`, so the host graph
+# keeps its own 3.x copy. locus-surreal-adapter 0.1.1 is the latest publish and
+# still requires `surrealdb` `^3` (`wasm` enables `kv-indxdb`, removed in 4.0).
+surrealdb = { version = "=4.1.0", default-features = false, optional = true }
+surrealdb-types = { version = "=4.1.0", optional = true }
 # rusqlite 0.37 (locus-sqlite-adapter 0.1.0) and grapheme 0.7.2's sqlx 0.9
 # both accept libsqlite3-sys 0.35, so one sqlite3 links without a vendor patch.
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
