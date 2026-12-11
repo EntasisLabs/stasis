@@ -27,6 +27,7 @@ impl GraphemeSdkWorkflowReflection {
             ExecutableReflectionKind::Mutation => WorkflowExecutableKind::Mutation,
             ExecutableReflectionKind::Subscription => WorkflowExecutableKind::Subscription,
             ExecutableReflectionKind::Iterator => WorkflowExecutableKind::Iterator,
+            ExecutableReflectionKind::Task => WorkflowExecutableKind::Task,
         }
     }
 
