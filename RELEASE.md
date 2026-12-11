@@ -73,8 +73,8 @@ Run with `RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh` from a clean tree
 
 | Crate | Result | Notes |
 | --- | --- | --- |
-| `stasis-rs-macros` 0.1.0 | **dry-run OK** | Warns `crate stasis-rs-macros@0.1.0 already exists on crates.io index`. Packaged 20 files, 41.3KiB (11.5KiB compressed). Verify compile 0.60s. **Do not upload.** |
-| `stasis-rs` 0.16.0 | **dry-run OK** | Packaged 418 files, 4.6MiB (778.6KiB compressed). Verify compile 4m 53s from the tarball. Depends on `grapheme-*` **0.7.2**, `locus-core-rs` **0.5.3**, and `locus-sdk` **0.5.1**. `build.rs` fell back to prebuilt `dashboard.css` (no local Tailwind). Upload aborted (`--dry-run`). |
+| `stasis-rs-macros` 0.1.0 | **dry-run OK** | Warns `crate stasis-rs-macros@0.1.0 already exists on crates.io index`. Packaged 20 files, 39.7KiB (11.1KiB compressed). Verify compile 0.86s. **Do not upload.** |
+| `stasis-rs` 0.16.0 | **dry-run OK** | Packaged 418 files, 4.6MiB (775.6KiB compressed). Verify compile 34s from the tarball with a warm dependency cache. Depends on `grapheme-*` **0.12.0**, `locus-core-rs` **0.5.3**, and `locus-sdk` **0.5.1**. `build.rs` fell back to prebuilt `dashboard.css` (no local Tailwind). Upload aborted (`--dry-run`). |
 
 ## Dry-run results (2026-10-24, rustc 1.99.1, 0.15.0)
 
