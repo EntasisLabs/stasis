@@ -113,14 +113,18 @@ impl LocusMemoryStore {
         }))
     }
 
-    /// Persist Locus memory through `locus-surreal-adapter`.
+    /// Persist Locus memory through `locus-surreal-adapter` 0.2.0 (SurrealDB 4.1.0).
     ///
     /// Browser/edge endpoints:
-    /// - `indxdb://<name>` IndexedDB
+    /// - `surrealkv://<name>` persistent SurrealKV in the origin private file system
+    /// - `indxdb://<name>` still accepted; SurrealDB 4 opens it with that same engine and copies an IndexedDB database of the same name on first open
     /// - `mem://` embedded in-memory Surreal
     /// - `ws://` / `wss://` remote Surreal
     ///
-    /// Stasis does not reimplement STTP; this wires Locus stores only.
+    /// A persistent browser database has to be opened from a dedicated worker,
+    /// one tab at a time. The adapter honors `SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X`
+    /// (`true` or `1`) for an embedded 3.x directory. Stasis does not reimplement
+    /// STTP; this wires Locus stores only.
     #[cfg(feature = "locus-persist")]
     pub async fn from_surreal_endpoint(
         endpoint: impl Into<String>,

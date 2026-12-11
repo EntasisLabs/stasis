@@ -23,7 +23,7 @@ Use it for things like:
 cargo add stasis-rs
 ```
 
-The crate is published as `stasis-rs` 0.15.0 and imported as `stasis`. Requires Rust 1.94+.
+The crate is published as `stasis-rs` 0.16.0 and imported as `stasis`. Requires Rust 1.94+.
 
 ## Quick start
 

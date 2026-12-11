@@ -126,7 +126,7 @@ On that profile:
 - Opt-in `http-wasm` compiles webhook and cluster HTTP forwarders (`fetch`). Native webhook/TCP paths stay on the default native graph.
 - Opt-in `surreal-ws` compiles remote `wss://` / `ws://` job adapters. `surreal-native` / SurrealKV `compile_error` on wasm32.
 - The `sqlite` feature links rusqlite and is not part of the wasm32 profile. Schema SQL in `infrastructure/sqlite/schema.rs` is driver-free. The Durable Object kernel reuses it through `SqlExecutor` without enabling `sqlite`. See [Workers Durable Object SQLite](./workers-durable-sqlite.md).
-- Opt-in `locus-persist` wires `locus-surreal-adapter` (`indxdb://`, `mem://`, `wss://`). Stasis does not reimplement STTP; `locus-wasm` remains the browser persistence implementation.
+- Opt-in `locus-persist` wires `locus-surreal-adapter` 0.2.0 (`surrealkv://`, `indxdb://`, `mem://`, `wss://`). Browser persistence is SurrealKV in the origin private file system. `indxdb://` still opens that engine and copies an IndexedDB database of the same name on first open. Stasis does not reimplement STTP; `locus-wasm` remains the browser persistence implementation.
 - Optional workspace crate `stasis-wasm` exposes `wasm-bindgen` `StasisWasmClient` (in-memory register/invoke + ping job). `npm --prefix stasis-wasm run build` produces the npm package (`pkg/` bundler + `pkg-node/` Node). Publish with `./scripts/publish-npm.sh`.
 
 See [ADR-0009](https://github.com/EntasisLabs/stasis/blob/main/docs/adr/ADR-0009-wasm-target-profile.md) and the [browser embed cookbook](./cookbook/embed-stasis-browser-host.md).

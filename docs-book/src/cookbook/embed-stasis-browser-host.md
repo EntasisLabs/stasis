@@ -27,13 +27,13 @@ This is **Story B** (Stasis *is* Wasm). Grapheme Stage B (Stasis *hosts* Wasm ar
 ### 1. Depend on the slim profile
 
 ```toml
-stasis-rs = { version = "0.15", default-features = false }
+stasis-rs = { version = "0.16", default-features = false }
 # optional:
 # features = ["llm-openai-http"]   # fetch → OpenAI-spec /v1/chat/completions
 # features = ["grapheme"]          # handlers + grapheme-wasm 0.7.2 in-guest engine
 # features = ["http-wasm"]         # webhook / cluster forwarder
 # features = ["surreal-ws"]        # remote wss:// job runtime
-# features = ["locus-persist"]     # indxdb:// or wss:// Locus stores
+# features = ["locus-persist"]     # surrealkv://, indxdb://, or wss:// Locus stores
 ```
 
 ```bash
@@ -211,17 +211,18 @@ See [stasis-wasm/README.md](https://github.com/EntasisLabs/stasis/blob/main/stas
 
 ### 4. Memory persistence stays in Locus
 
-Default WASM memory is `LocusMemoryStore::in_memory()`. For IndexedDB or remote Surreal, enable `locus-persist` and call `LocusNodeStoreFactory::from_surreal_endpoint`:
+Default WASM memory is `LocusMemoryStore::in_memory()`. For browser or remote Locus storage, enable `locus-persist` and call `LocusNodeStoreFactory::from_surreal_endpoint`:
 
 | Endpoint | Meaning |
 | --- | --- |
-| `indxdb://stasis` | Browser IndexedDB via `locus-surreal-adapter` |
+| `surrealkv://stasis` | Persistent SurrealKV in the origin private file system (`locus-surreal-adapter` 0.2.0) |
+| `indxdb://stasis` | Same engine. SurrealDB 4 still accepts the scheme and copies an IndexedDB database of the same name on first open |
 | `mem://` | Embedded Surreal mem engine |
 | `wss://…` | Remote Surreal WebSocket |
 
-Do not reimplement STTP in the host. `locus-wasm` remains the browser persistence implementation; Stasis only wires adapters.
+A persistent browser database has to be opened from a dedicated worker, one tab at a time. Do not reimplement STTP in the host. `locus-wasm` remains the browser persistence implementation; Stasis only wires adapters.
 
-Job durability on wasm uses `--features surreal-ws` and `RuntimeSdk::surreal_ws("wss://…", ns, db)` — never `surrealkv://`.
+Job durability on wasm uses `--features surreal-ws` and `RuntimeSdk::surreal_ws("wss://…", ns, db)`. That job backend is not `surrealkv://` (`surreal-native` does not build on wasm32). The `surrealkv://` row above is Locus memory only.
 
 ### 5. What not to compile
 
