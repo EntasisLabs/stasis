@@ -67,6 +67,15 @@ RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh
 
 `cargo publish --dry-run` packages the crate and builds it from the tarball. It does not upload and does not consume a publish token.
 
+## Dry-run results (2026-12-11, rustc 1.100.1, 0.16.0)
+
+Run with `RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh` from a clean tree. No crates.io token was used; uploads were aborted. The packaged `stasis-rs` build uses crates.io dependencies only.
+
+| Crate | Result | Notes |
+| --- | --- | --- |
+| `stasis-rs-macros` 0.1.0 | **dry-run OK** | Warns `crate stasis-rs-macros@0.1.0 already exists on crates.io index`. Packaged 20 files, 41.3KiB (11.5KiB compressed). Verify compile 0.60s. **Do not upload.** |
+| `stasis-rs` 0.16.0 | **dry-run OK** | Packaged 418 files, 4.6MiB (778.6KiB compressed). Verify compile 4m 53s from the tarball. Depends on `grapheme-*` **0.7.2**, `locus-core-rs` **0.5.3**, and `locus-sdk` **0.5.1**. `build.rs` fell back to prebuilt `dashboard.css` (no local Tailwind). Upload aborted (`--dry-run`). |
+
 ## Dry-run results (2026-10-24, rustc 1.99.1, 0.15.0)
 
 Run with `RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh` from a clean tree. No crates.io token was used; uploads were aborted. The packaged `stasis-rs` build uses crates.io dependencies only (no `vendor/` patch) and links one `libsqlite3-sys` 0.35.
