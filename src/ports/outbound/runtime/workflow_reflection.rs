@@ -9,6 +9,7 @@ pub enum WorkflowExecutableKind {
     Mutation,
     Subscription,
     Iterator,
+    Task,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
