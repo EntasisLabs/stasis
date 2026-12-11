@@ -1430,6 +1430,9 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
             }
         };
 
+        // SurrealDB 4 returns an arbitrary subset for LIMIT without ORDER BY.
+        // `id` keeps the lowest record ids, which is the 3.x key order, before
+        // the score sort below ranks that capped set.
         let rel_rows: Vec<RelationshipRow> = match self
             .db
             .query(
@@ -1440,6 +1443,7 @@ impl IdentityMemoryStore for SurrealIdentityMemoryStore {
                      OR (source_entity_type = 'UserEntity' AND source_entity_id = $user_id AND target_entity_type = 'ContactEntity') \
                      OR (target_entity_type = 'UserEntity' AND target_entity_id = $user_id AND source_entity_type = 'ContactEntity') \
                      OR source_entity_id = $persona_id) \
+                 ORDER BY id \
                  LIMIT $limit",
             )
             .bind(("table", self.relationship_table.clone()))

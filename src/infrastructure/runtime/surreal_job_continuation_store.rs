@@ -200,9 +200,13 @@ impl JobContinuationStore for SurrealJobContinuationStore {
     }
 
     async fn get_by_child(&self, child_job_id: &str) -> Result<Option<JobContinuation>> {
+        // SurrealDB 4 returns an arbitrary row for LIMIT without ORDER BY.
+        // `id` keeps the lowest record id, which is the 3.x key order.
         let mut response = match self
             .db
-            .query("SELECT * FROM type::table($table) WHERE child_job_id = $child LIMIT 1")
+            .query(
+                "SELECT * FROM type::table($table) WHERE child_job_id = $child ORDER BY id LIMIT 1",
+            )
             .bind(("table", self.table.clone()))
             .bind(("child", child_job_id.to_string()))
             .await
