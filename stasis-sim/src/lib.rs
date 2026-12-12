@@ -2,13 +2,17 @@
 //!
 //! The scheduler writes an op script from a seed, then runs that script against
 //! the in-memory reference, native SQLite, and the Durable Object `SqlExecutor`.
-//! Fault injection is a [`faults::FaultPlan`] stub: the script already has a
-//! `Fault` op so a later phase can drop, crash, and delay without a new driver.
+//! [`model`] is a separate job-state spec: after every step the runtime's jobs
+//! have to sit in the set of states that spec allows. Fault injection is a
+//! [`faults::FaultPlan`] stub: the script already has a `Fault` op so a later
+//! phase can drop, crash, and delay without a new driver. When a fault flag is
+//! on, the spec keeps both the applied state and the lost one.
 //!
 //! `DST_SEED` replays one seed. `DST_SEEDS` and `DST_STEPS` widen the fixed set.
 
 mod clock;
 mod faults;
+pub mod model;
 mod rng;
 mod run;
 mod script;
