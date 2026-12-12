@@ -9,3 +9,5 @@ pub mod mock_gateway;
 pub mod openai_http_chat_client;
 #[cfg(feature = "llm-openai-http")]
 pub mod openai_http_gateway;
+#[cfg(feature = "llm-chat")]
+pub mod scripted_chat;

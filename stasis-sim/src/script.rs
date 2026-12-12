@@ -72,7 +72,7 @@ pub enum Op {
     Advance {
         secs: i64,
     },
-    /// Phase-2 slot. The runner records the op and does not inject a fault yet.
+    /// One explicit fault from [`crate::faults::FaultPlan::explicit`].
     Fault,
     /// Two inserts that share one idempotency key. The second must return the first id.
     EnqueueIdempotent,

@@ -18,8 +18,35 @@ impl SimClock {
         })
     }
 
+    /// Move forward. A negative step does not move the clock.
     pub fn advance(&self, secs: i64) {
         self.secs.fetch_add(secs.max(0), Ordering::SeqCst);
+    }
+
+    /// Forward jump used by clock faults. A negative step does not move the clock.
+    pub fn jump(&self, secs: i64) {
+        self.advance(secs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stasis::ports::outbound::runtime::clock::Clock;
+
+    use super::SimClock;
+
+    #[test]
+    fn advance_and_jump_never_move_backwards() {
+        let clock = SimClock::new();
+        let start = clock.now();
+        clock.advance(-30);
+        clock.jump(-1);
+        assert_eq!(clock.now(), start);
+        clock.advance(5);
+        assert!(clock.now() > start);
+        let jumped = clock.now();
+        clock.jump(10);
+        assert!(clock.now() > jumped);
     }
 }
 
