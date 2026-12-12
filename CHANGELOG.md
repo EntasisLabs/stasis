@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`stasis-sim` faults.** `FaultPlan` injects seeded SQL faults (error before commit, commit-then-lost-ack, latency, timeout), worker crashes that rebuild on the same store, a lossy outbox (drop, duplicate, reorder, delay), a scripted tool-loop LLM, and forward clock jumps or stalls. `SqliteSession` takes an optional `SqlFaultHook` that stays unset in production. New checks live in `stasis-sim`'s `oracles` module: no lost job, no double success, monotonic attempts, one live lease holder per fence, outbox delivery, and idempotency under lost acks. Each check has a planted bug that is off unless a test turns it on. A failure names the seed and the invariant. The fixed PR seeds and the nightly seed set both run the faults.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added

@@ -2,16 +2,21 @@
 //!
 //! The scheduler writes an op script from a seed, then runs that script against
 //! the in-memory reference, native SQLite, and the Durable Object `SqlExecutor`.
-//! Fault injection is a [`faults::FaultPlan`] stub: the script already has a
-//! `Fault` op so a later phase can drop, crash, and delay without a new driver.
+//! [`faults::FaultPlan`] arms SQL faults, crashes, a lossy publisher, a scripted
+//! LLM, and clock jumps from splits of that same seed. [`oracles`] checks the
+//! result after every step. It is not a state-machine model.
 //!
 //! `DST_SEED` replays one seed. `DST_SEEDS` and `DST_STEPS` widen the fixed set.
 
 mod clock;
 mod faults;
+mod llm;
+mod oracles;
+mod publish;
 mod rng;
 mod run;
 mod script;
+mod sql_fault;
 
 use std::sync::Arc;
 
@@ -29,12 +34,17 @@ use stasis::infrastructure::sqlite::safety_stores::{
     ExecutorRecurringStore,
 };
 use stasis::infrastructure::sqlite::session::SqliteSession;
-use stasis::infrastructure::sqlite::{DurableSqliteKernel, RusqliteExecutor};
+use stasis::infrastructure::sqlite::{
+    DurableSqliteKernel, RusqliteExecutor, SqlExecutor, SqlFaultHook,
+};
 use stasis::infrastructure::telemetry::NoopRuntimeTracing;
+use stasis::ports::outbound::runtime::id_generator::IdGenerator;
 
 pub use faults::FaultPlan;
+use faults::{Host, SqlFaultControl};
 pub use run::Outcome;
 pub use script::SimConfig;
+use sql_fault::FaultySqlExecutor;
 
 use clock::SimClock;
 use run::{run_backend, trace_hash};
@@ -67,7 +77,7 @@ pub struct SeedReport {
 
 pub async fn run_seed(seed: u64, steps: usize) -> Result<SeedReport, String> {
     let config = SimConfig::from_seed(seed);
-    let faults = FaultPlan::default();
+    let faults = FaultPlan::from_seed(seed);
     let memory_a = run_memory(seed, steps, &faults).await?;
     let memory_b = run_memory(seed, steps, &faults).await?;
     let sqlite = run_sqlite(seed, steps, &faults).await?;
@@ -122,33 +132,51 @@ fn diverge(seed: u64, config: &SimConfig, which: &str, left: &Outcome, right: &O
     text
 }
 
+fn ids() -> Arc<dyn IdGenerator> {
+    Arc::new(AtomicIdGenerator::new(1))
+}
+
 async fn run_memory(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Outcome, String> {
     let clock = SimClock::new();
-    let runtime =
-        InMemoryRuntime::with_dependencies(clock.clone(), Arc::new(AtomicIdGenerator::new(1)));
-    run_backend(&runtime, clock, seed, steps, faults)
-        .await
-        .map_err(|err| err.to_string())
+    let control = SqlFaultControl::new(clock.clone());
+    let ids = ids();
+    let runtime = InMemoryRuntime::with_dependencies(clock.clone(), ids.clone());
+    run_backend(
+        runtime,
+        clock,
+        ids,
+        seed,
+        steps,
+        faults,
+        control,
+        Host::Memory,
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 async fn run_sqlite(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Outcome, String> {
     let clock = SimClock::new();
-    let session = SqliteSession::open(":memory:").map_err(|err| err.to_string())?;
-    let runtime = SqliteRuntime::with_dependencies(
-        session,
-        clock.clone(),
-        Arc::new(AtomicIdGenerator::new(1)),
-    );
-    run_backend(&runtime, clock, seed, steps, faults)
+    let control = SqlFaultControl::new(clock.clone());
+    let hook: Arc<dyn SqlFaultHook> = control.clone();
+    let session = SqliteSession::open(":memory:")
+        .map_err(|err| err.to_string())?
+        .with_fault_hook(hook);
+    let ids = ids();
+    let runtime = SqliteRuntime::with_dependencies(session, clock.clone(), ids.clone());
+    run_backend(runtime, clock, ids, seed, steps, faults, control, Host::Sql)
         .await
         .map_err(|err| err.to_string())
 }
 
 async fn run_executor(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Outcome, String> {
     let clock = SimClock::new();
-    let exec = RusqliteExecutor::open_in_memory().map_err(|err| err.to_string())?;
-    let exec = Arc::new(exec);
+    let control = SqlFaultControl::new(clock.clone());
+    let raw: Arc<dyn SqlExecutor> =
+        Arc::new(RusqliteExecutor::open_in_memory().map_err(|err| err.to_string())?);
+    let exec: Arc<dyn SqlExecutor> = Arc::new(FaultySqlExecutor::new(raw, control.clone()));
     DurableSqliteKernel::open(exec.clone()).map_err(|err| err.to_string())?;
+    let ids = ids();
     let runtime = StoreRuntime::from_stores(
         ExecutorJobStore::new(exec.clone()).with_clock(clock.clone()),
         ExecutorRecurringStore::new(exec.clone()).with_clock(clock.clone()),
@@ -159,11 +187,33 @@ async fn run_executor(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Out
         ExecutorInboundTriggerStore::new(exec.clone()),
         ExecutorResourceLeaseStore::new(exec),
         clock.clone(),
-        Arc::new(AtomicIdGenerator::new(1)),
+        ids.clone(),
         Arc::new(NoopRuntimeMetrics),
         Arc::new(NoopRuntimeTracing),
     );
-    run_backend(&runtime, clock, seed, steps, faults)
+    run_backend(runtime, clock, ids, seed, steps, faults, control, Host::Sql)
         .await
         .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FaultPlan, run_memory};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn seeded_run_records_faults_without_an_invariant_failure() {
+        let faults = FaultPlan::from_seed(1);
+        let outcome = run_memory(1, 40, &faults).await.unwrap();
+        let text = outcome.trace.join("\n");
+        assert!(
+            text.contains("dup lost"),
+            "lost-ack idempotency missing\n{text}"
+        );
+        assert!(text.contains("fault "), "explicit fault missing\n{text}");
+        assert!(
+            outcome.violations.is_empty(),
+            "{}",
+            outcome.violations.join("\n")
+        );
+    }
 }
