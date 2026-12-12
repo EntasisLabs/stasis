@@ -548,7 +548,7 @@ For a small build, use `default-features = false` and add only what you need. `-
 
 ## How Stasis is tested
 
-Besides unit and backend parity tests, Stasis runs a deterministic simulation suite ([`stasis-sim`](stasis-sim)). A seed generates a script of enqueues, workers, retries, and clock jumps, runs it on the in-memory, SQLite, and Durable Object stores with a simulated clock, and checks that all three end in the same state. Every pull request runs a fixed seed set, and a nightly job runs a few hundred more. Any failure replays from its seed:
+Besides unit and backend parity tests, Stasis runs a deterministic simulation suite ([`stasis-sim`](stasis-sim)). A seed generates a script of enqueues, workers, retries, and clock jumps, runs it on the in-memory, SQLite, and Durable Object stores with a simulated clock, and checks that all three end in the same state. The same run checks every step against an independent job-state spec (`stasis-sim/src/model.rs`). When fault injection is on, a lost commit or a crash is one of the states the spec allows. Every pull request runs a fixed seed set, and a nightly job runs a few hundred more. Any failure replays from its seed:
 
 ```bash
 DST_SEED=1234 cargo test -p stasis-sim

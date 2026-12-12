@@ -11,6 +11,8 @@ description = "Dev-only deterministic simulation harness for the Stasis runtime.
 stasis-rs = { path = "..", default-features = false, features = ["sqlite"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+cron = "0.12"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 tokio = { version = "1.54.1", features = ["macros", "rt"] }

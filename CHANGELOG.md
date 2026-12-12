@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`stasis-sim` job-state spec.** Each simulated step has to land in the set of states allowed by `stasis-sim/src/model.rs` (lifecycle, leases, fencing, retries, schedules, waits and signals, cancellation, idempotency). The check runs in the fixed pull-request seeds and the nightly seed set. `STASIS_SIM_PLANT=1` distorts one observation so the check fails; it is off unless that variable is set. A lost commit or crash, when a fault flag is on, stays in the allowed set.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added
