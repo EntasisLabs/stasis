@@ -1,7 +1,8 @@
 use stasis_sim::{fixed_seeds, fixed_steps, run_seed};
 
 /// PR seed set. `DST_SEED=N` replays one failure. `DST_SEEDS` / `DST_STEPS`
-/// widen the same test for the nightly job.
+/// widen the same test for the nightly job. Each step also has to land in the
+/// spec model's allowed set. `STASIS_SIM_PLANT=1` forces a divergence.
 #[tokio::test(flavor = "current_thread")]
 async fn fixed_seeds_replay_and_match_sqlite_and_executor() {
     let _ = std::fs::remove_file("dst-failure.txt");
