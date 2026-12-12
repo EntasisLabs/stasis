@@ -149,6 +149,52 @@ pub trait SqlExecutor: Send + Sync {
     fn transaction(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
 }
 
+/// What a simulation hook does to the next transaction.
+///
+/// [`NoopSqlFaults`] is the production default: every variant other than
+/// [`SqlFault::None`] exists so a test double can inject it. Sessions with no
+/// hook installed never consult this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SqlFault {
+    #[default]
+    None,
+    /// Run the body, roll the transaction back, and return an error.
+    ErrorBeforeCommit,
+    /// Commit the body, then return an error. The write is durable.
+    LostAck,
+    /// Do not run the body. The caller sees a timeout.
+    ///
+    /// `secs` is how far a sim clock moves before the error. Production code
+    /// does not read it.
+    Timeout { secs: i64 },
+    /// Run and commit. `secs` is how far a sim clock moves first.
+    Latency { secs: i64 },
+}
+
+/// Optional transaction fault. Unset on every production session.
+pub trait SqlFaultHook: Send + Sync {
+    fn next_fault(&self) -> SqlFault;
+}
+
+/// Production hook. [`SqlFaultHook::next_fault`] is [`SqlFault::None`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopSqlFaults;
+
+impl SqlFaultHook for NoopSqlFaults {
+    fn next_fault(&self) -> SqlFault {
+        SqlFault::None
+    }
+}
+
+pub fn simulated_sql_error(detail: &str) -> crate::domain::errors::StasisError {
+    sql_err("sqlite transaction", detail)
+}
+
+pub const SIMULATED_ERROR_BEFORE_COMMIT: &str = "simulated error before commit";
+pub const SIMULATED_LOST_ACK: &str = "simulated lost commit ack";
+pub const SIMULATED_TIMEOUT: &str = "simulated timeout";
+pub const SIMULATED_ROLLBACK: &str = "simulated rollback";
+
 pub fn query_one(
     executor: &dyn SqlExecutor,
     sql: &str,

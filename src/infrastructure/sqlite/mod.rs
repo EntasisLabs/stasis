@@ -61,7 +61,10 @@ pub mod thread_store;
 pub mod workflow_definition_store;
 
 pub use durable::{DurableObjectRuntime, DurableSqliteKernel, ProcessedJob};
-pub use executor::{SqlExecutor, SqlRow, SqlValue};
+pub use executor::{
+    NoopSqlFaults, SIMULATED_ERROR_BEFORE_COMMIT, SIMULATED_LOST_ACK, SIMULATED_ROLLBACK,
+    SIMULATED_TIMEOUT, SqlExecutor, SqlFault, SqlFaultHook, SqlRow, SqlValue, simulated_sql_error,
+};
 pub use executor_attempt_store::ExecutorJobAttemptStore;
 pub use executor_inbound_store::ExecutorInboundTriggerStore;
 pub use executor_job_store::ExecutorJobStore;

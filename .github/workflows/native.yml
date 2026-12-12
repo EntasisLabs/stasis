@@ -54,6 +54,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Fixed DST seeds in release
+        # Faults (SQL, crash, lossy publish, scripted LLM, clock) run inside this
+        # suite. The nightly job below uses the same binary with a wider seed set.
         run: cargo test -p stasis-sim --release -- --test-threads=1
 
       - name: Upload failing seed

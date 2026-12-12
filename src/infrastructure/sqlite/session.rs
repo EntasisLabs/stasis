@@ -9,7 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use crate::domain::errors::Result;
 
 use super::codec::{encode_time, sql_err};
-use super::executor::{SqlExecutor, SqlRow, SqlValue};
+use super::executor::{
+    SIMULATED_ERROR_BEFORE_COMMIT, SIMULATED_LOST_ACK, SIMULATED_ROLLBACK, SIMULATED_TIMEOUT,
+    SqlExecutor, SqlFault, SqlFaultHook, SqlRow, SqlValue, simulated_sql_error,
+};
 use super::row_engine::SqlIo;
 use super::runtime_import;
 use super::schema::MIGRATIONS;
@@ -28,6 +31,8 @@ pub struct SqliteSession {
     /// `locus-sqlite-adapter` can open a second connection to the same
     /// database. The adapter owns that connection; it cannot take this one.
     path: String,
+    /// Simulation hook. `None` on every session the runtime opens itself.
+    faults: Option<Arc<dyn SqlFaultHook>>,
 }
 
 fn process_memory_names() -> &'static InstanceSeq {
@@ -87,6 +92,7 @@ impl SqliteSession {
         let session = Self {
             conn: Arc::new(Mutex::new(conn)),
             path,
+            faults: None,
         };
         session.migrate()?;
         Ok(session)
@@ -167,7 +173,52 @@ impl SqliteSession {
             .map_err(|err| sql_err("sqlite query", err))
     }
 
+    /// Install a simulation hook. Production callers leave this unset.
+    pub fn with_fault_hook(mut self, hook: Arc<dyn SqlFaultHook>) -> Self {
+        self.faults = Some(hook);
+        self
+    }
+
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let fault = self
+            .faults
+            .as_ref()
+            .map(|hook| hook.next_fault())
+            .unwrap_or_default();
+        self.with_tx_fault(fault, f)
+    }
+
+    fn with_tx_fault<T>(
+        &self,
+        fault: SqlFault,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        match fault {
+            SqlFault::None | SqlFault::Latency { .. } => self.with_tx_raw(f),
+            SqlFault::Timeout { .. } => Err(simulated_sql_error(SIMULATED_TIMEOUT)),
+            SqlFault::LostAck => {
+                let _committed = self.with_tx_raw(f)?;
+                Err(simulated_sql_error(SIMULATED_LOST_ACK))
+            }
+            SqlFault::ErrorBeforeCommit => {
+                let mut business_error = None;
+                let rolled: Result<()> = self.with_tx_raw(|tx| match f(tx) {
+                    Ok(_value) => Err(simulated_sql_error(SIMULATED_ROLLBACK)),
+                    Err(err) => {
+                        business_error = Some(err);
+                        Err(simulated_sql_error("aborted"))
+                    }
+                });
+                let _ = rolled;
+                if let Some(err) = business_error {
+                    return Err(err);
+                }
+                Err(simulated_sql_error(SIMULATED_ERROR_BEFORE_COMMIT))
+            }
+        }
+    }
+
+    fn with_tx_raw<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

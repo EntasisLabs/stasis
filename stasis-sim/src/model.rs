@@ -683,7 +683,55 @@ impl World {
         config: &SimConfig,
         handler: &HandlerModel,
     ) -> Vec<World> {
-        let mut out = self.apply(op, observed, config, handler);
+        if let Op::Advance { secs } = op {
+            if faults.clock_stall {
+                return vec![self.clone()];
+            }
+            if faults.clock_extra_secs != 0 {
+                let mut world = self.clone();
+                world.now +=
+                    Duration::seconds((*secs).max(0).saturating_add(faults.clock_extra_secs));
+                return vec![world];
+            }
+        }
+        if matches!(op, Op::Fault) && faults.clock_extra_secs != 0 {
+            let mut world = self.clone();
+            world.now += Duration::seconds(faults.clock_extra_secs.max(0));
+            return vec![world];
+        }
+        if faults.timeout_secs > 0 {
+            let mut world = self.clone();
+            world.now += Duration::seconds(faults.timeout_secs.max(0));
+            return vec![world];
+        }
+        if faults.latency_secs > 0
+            && matches!(
+                op,
+                Op::Enqueue { .. }
+                    | Op::EnqueueIdempotent
+                    | Op::Publish
+                    | Op::Recover
+                    | Op::Materialize
+            )
+        {
+            let mut out = self.apply(op, observed, config, handler);
+            for world in &mut out {
+                world.now += Duration::seconds(faults.latency_secs.max(0));
+            }
+            return out;
+        }
+        let source = if faults.latency_secs > 0 {
+            let mut world = self.clone();
+            world.now += Duration::seconds(faults.latency_secs.max(0));
+            world
+        } else {
+            self.clone()
+        };
+        let mut out = if faults.latency_secs > 0 {
+            source.apply(op, observed, config, handler)
+        } else {
+            self.apply(op, observed, config, handler)
+        };
         if effect_may_vanish(faults) && op_mutates_store(op) {
             out.push(self.clone());
         }

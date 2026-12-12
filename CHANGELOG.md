@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **`stasis-sim` job-state spec.** Each simulated step has to land in the set of states allowed by `stasis-sim/src/model.rs` (lifecycle, leases, fencing, retries, schedules, waits and signals, cancellation, idempotency). The check runs in the fixed pull-request seeds and the nightly seed set. `STASIS_SIM_PLANT=1` distorts one observation so the check fails; it is off unless that variable is set. A lost commit or crash, when a fault flag is on, stays in the allowed set.
+- **`stasis-sim` faults.** `FaultPlan` injects seeded SQL faults (error before commit, commit-then-lost-ack, latency, timeout), worker crashes that rebuild on the same store, a lossy outbox (drop, duplicate, reorder, delay), a scripted tool-loop LLM, and forward clock jumps or stalls. `SqliteSession` takes an optional `SqlFaultHook` that stays unset in production. New checks live in `stasis-sim`'s `oracles` module: no lost job, no double success, monotonic attempts, one live lease holder per fence, outbox delivery, and idempotency under lost acks. Each check has a planted bug that is off unless a test turns it on. A failure names the seed and the invariant. The fixed PR seeds and the nightly seed set both run the faults. The spec model still runs after every step.
 
 ## [0.16.0] - 2026-12-11
 

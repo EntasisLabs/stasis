@@ -566,6 +566,7 @@ impl StasisRuntimeBuilder {
         )
         .await?;
         #[cfg(any(feature = "llm-genai", feature = "surreal", feature = "sqlite"))]
+        #[cfg(any(feature = "surreal", feature = "llm-genai"))]
         let default_thread_store = self.thread_store.clone();
         let configured_cluster_store = self.cluster_node_store.clone();
         let configured_endpoint_store = self.delivery_endpoint_store.clone();
@@ -911,6 +912,7 @@ impl StasisRuntimeBuilder {
             }
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => {
+                #[cfg(feature = "llm-genai")]
                 let thread_store =
                     RuntimeFactory::resolve_thread_store(&runtime, default_thread_store.clone());
                 let cluster_store = RuntimeFactory::resolve_cluster_node_store(
