@@ -3,14 +3,18 @@
 //! The scheduler writes an op script from a seed, then runs that script against
 //! the in-memory reference, native SQLite, and the Durable Object `SqlExecutor`.
 //! [`faults::FaultPlan`] arms SQL faults, crashes, a lossy publisher, a scripted
-//! LLM, and clock jumps from splits of that same seed. [`oracles`] checks the
-//! result after every step. It is not a state-machine model.
+//! LLM, and clock jumps from splits of that same seed. [`model`] is a separate
+//! job-state spec: after every step the runtime's jobs have to sit in the set
+//! of states that spec allows. [`oracles`] checks the same step and is not
+//! that state machine. When a fault flag is on for the step, the spec keeps
+//! both the applied state and the lost one.
 //!
 //! `DST_SEED` replays one seed. `DST_SEEDS` and `DST_STEPS` widen the fixed set.
 
 mod clock;
 mod faults;
 mod llm;
+pub mod model;
 mod oracles;
 mod publish;
 mod rng;

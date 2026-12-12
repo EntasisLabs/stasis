@@ -49,6 +49,21 @@ pub struct FaultPlan {
     pub llm_seed: u64,
     pub explicit: u64,
     pub plant: PlantedBug,
+    /// Step view for the spec. False on the seeded plan; [`Self::for_step`] sets
+    /// them only for the fault that step applied. The spec keeps both the
+    /// applied row and the lost one when a SQL flag is set.
+    pub sql_error_before_body: bool,
+    pub sql_rollback_in_body: bool,
+    pub lost_commit_ack: bool,
+    pub crash_after_lease: bool,
+    /// This step's advance does not move time.
+    pub clock_stall: bool,
+    /// Extra forward seconds on this step's advance, or the jump on `Op::Fault`.
+    pub clock_extra_secs: i64,
+    /// The op does not apply. Time moves forward by this many seconds.
+    pub timeout_secs: i64,
+    /// Time moves forward, then the op applies.
+    pub latency_secs: i64,
 }
 
 impl Default for FaultPlan {
@@ -62,6 +77,14 @@ impl Default for FaultPlan {
             llm_seed: 0,
             explicit: 0,
             plant: PlantedBug::None,
+            sql_error_before_body: false,
+            sql_rollback_in_body: false,
+            lost_commit_ack: false,
+            crash_after_lease: false,
+            clock_stall: false,
+            clock_extra_secs: 0,
+            timeout_secs: 0,
+            latency_secs: 0,
         }
     }
 }
@@ -77,7 +100,60 @@ impl FaultPlan {
             llm_seed: split(seed, "llm"),
             explicit: split(seed, "fault"),
             plant: PlantedBug::None,
+            sql_error_before_body: false,
+            sql_rollback_in_body: false,
+            lost_commit_ack: false,
+            crash_after_lease: false,
+            clock_stall: false,
+            clock_extra_secs: 0,
+            timeout_secs: 0,
+            latency_secs: 0,
         }
+    }
+
+    /// Flags for the spec, describing only the fault this step applied.
+    /// Healing steps and the seeded plan itself leave every flag off.
+    pub fn for_step(&self, index: usize, op: &Op, healing: bool) -> Self {
+        let mut view = self.clone();
+        view.sql_error_before_body = false;
+        view.sql_rollback_in_body = false;
+        view.lost_commit_ack = false;
+        view.crash_after_lease = false;
+        view.clock_stall = false;
+        view.clock_extra_secs = 0;
+        view.timeout_secs = 0;
+        view.latency_secs = 0;
+        if !self.live || healing {
+            return view;
+        }
+        if let Some(kind) = self.crash(index, op) {
+            // The runner takes the crash and does not arm the SQL fault.
+            if kind == CrashKind::MidLease {
+                view.crash_after_lease = true;
+            }
+            return view;
+        }
+        match self.sql_fault(index, op) {
+            SqlFault::ErrorBeforeCommit => view.sql_error_before_body = true,
+            SqlFault::Timeout { secs } => view.timeout_secs = secs,
+            SqlFault::Latency { secs } => view.latency_secs = secs,
+            SqlFault::LostAck => view.lost_commit_ack = true,
+            SqlFault::None => {}
+        }
+        match self.clock(index, op) {
+            ClockFault::Stall => view.clock_stall = true,
+            ClockFault::Jump(secs) => view.clock_extra_secs = secs,
+            ClockFault::None => {}
+        }
+        if matches!(op, Op::Fault) {
+            view.clock_extra_secs = match self.explicit() {
+                0 => 90,
+                3 => 2,
+                4 => 30,
+                _ => 0,
+            };
+        }
+        view
     }
 
     pub fn with_plant(mut self, plant: PlantedBug) -> Self {

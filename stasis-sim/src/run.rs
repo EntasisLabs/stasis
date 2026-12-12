@@ -45,6 +45,7 @@ use stasis::ports::outbound::runtime::{
 use crate::clock::SimClock;
 use crate::faults::{ClockFault, CrashKind, FaultPlan, Host, SqlFaultControl};
 use crate::llm::{self, ScriptedChat};
+use crate::model::{self, Snapshot};
 use crate::oracles::{self, LeaseView, OracleState};
 use crate::publish::LossyPublisher;
 use crate::rng::hash_key;
@@ -296,6 +297,12 @@ where
 
     let mut trace = Vec::new();
     let mut violations = Vec::new();
+    let mut spec = model::Spec::boot(seed, &config, clock.now());
+    let mut model_stopped = false;
+    if let Err(err) = observe_and_admit(&runtime, &clock, &mut spec, None, faults).await {
+        violations.push(err);
+        model_stopped = true;
+    }
     let mut seen_version: BTreeMap<String, u64> = BTreeMap::new();
     let mut seen_epoch: BTreeMap<String, u64> = BTreeMap::new();
     let mut seen_incarnation: BTreeMap<String, u64> = BTreeMap::new();
@@ -308,6 +315,9 @@ where
     let mut oracle = OracleState::default();
 
     for (index, op) in ops.iter().enumerate() {
+        if model_stopped {
+            break;
+        }
         let healing = index >= heal_after;
         if healing {
             heal.store(true, Ordering::SeqCst);
@@ -322,6 +332,13 @@ where
             apply(&runtime, &rig, &sql, host, faults, index, healing, op, now).await
         };
         trace.push(line.clone());
+        let step_faults = faults.for_step(index, op, healing);
+        if let Err(err) =
+            observe_and_admit(&runtime, &clock, &mut spec, Some(op), &step_faults).await
+        {
+            violations.push(format!("seed {seed} step {index}: {err}"));
+            model_stopped = true;
+        }
         audit(
             &runtime,
             now,
@@ -353,19 +370,21 @@ where
 
     rig.publisher.flush();
     let now = clock.now();
-    liveness(&runtime, now, &mut violations).await?;
-    record_oracle(
-        &runtime,
-        &rig,
-        &mut oracle,
-        &mut violations,
-        seed,
-        &Op::Publish,
-        "",
-        true,
-        faults,
-    )
-    .await?;
+    if !model_stopped {
+        liveness(&runtime, now, &mut violations).await?;
+        record_oracle(
+            &runtime,
+            &rig,
+            &mut oracle,
+            &mut violations,
+            seed,
+            &Op::Publish,
+            "",
+            true,
+            faults,
+        )
+        .await?;
+    }
     let projection = project(&runtime).await?;
     Ok(Outcome {
         trace,
@@ -394,14 +413,14 @@ where
 {
     let line = match kind {
         CrashKind::MidLease => {
-            let Op::Process { queue, .. } = op else {
+            let Op::Process { queue, worker } = op else {
                 return Ok("crash mid-lease -".into());
             };
             let leased = runtime
                 .job_store
                 .lease_due(
                     &queue_name(*queue),
-                    "w-crash",
+                    &format!("w{worker}"),
                     now,
                     DEFAULT_JOB_LEASE_SECONDS,
                     &WorkerCapabilities::any(),
@@ -847,6 +866,39 @@ fn new_job(n: u64, queue: u8, priority: i32, config: &SimConfig, now: DateTime<U
 
 fn queue_name(queue: u8) -> String {
     format!("q{queue}")
+}
+
+async fn observe_and_admit<J, R, O, A, W, Cn, I, L>(
+    runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    clock: &SimClock,
+    spec: &mut model::Spec,
+    op: Option<&Op>,
+    faults: &FaultPlan,
+) -> std::result::Result<(), String>
+where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    let mut observed: Snapshot = model::snapshot_from(runtime).await?;
+    let mut keys = spec.resource_keys();
+    if let Some(Op::Lease { resource, .. }) = op {
+        keys.insert(format!("res-{resource}"));
+    }
+    model::attach_leases(runtime, &mut observed, &keys).await?;
+    model::probe_fences(runtime, &observed, clock.now()).await?;
+    if model::planted_bug_enabled() {
+        model::plant_illegal_success(&mut observed);
+    }
+    match op {
+        None => spec.admit_boot(&observed),
+        Some(op) => spec.admit(op, faults, &observed),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
