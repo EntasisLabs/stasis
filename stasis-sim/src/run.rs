@@ -261,7 +261,15 @@ where
             faults.live,
             heal.clone(),
         ),
-        chat: ScriptedChat::new(faults.llm_seed, faults.live, clock.clone(), heal.clone()),
+        chat: {
+            let timeout_clock = clock.clone();
+            ScriptedChat::new(
+                faults.llm_seed,
+                faults.live,
+                heal.clone(),
+                Arc::new(move || timeout_clock.advance(3)),
+            )
+        },
         tools,
         config: config.clone(),
         seed,
