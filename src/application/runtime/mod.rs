@@ -50,7 +50,10 @@ pub mod orchestrator_pattern_job_handler;
 #[cfg(feature = "llm-chat")]
 pub mod prompt_chat_job_handler;
 pub mod queue_ownership_rebalance_job_handler;
+pub mod ingress;
+pub mod receive;
 pub mod recurring_schedule;
+pub mod service_map;
 pub mod replay_report;
 pub mod retention;
 pub mod runtime_diagnostics_helpers;

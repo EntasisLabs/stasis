@@ -236,6 +236,22 @@ pub trait JobStore: StoreBound {
         self.insert(job).await?;
         Ok(id)
     }
+
+    /// Commits the inbound receipt and the job in one store transaction.
+    ///
+    /// A duplicate idempotency key returns the original job id and does not insert
+    /// another job. A crash rolls both writes back, so a retry cannot observe a
+    /// receipt that has no job.
+    async fn admit_inbound(
+        &self,
+        receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt,
+        job: Job,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        let _ = (receipt, job);
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "atomic inbound admit is not implemented for this job store".into(),
+        ))
+    }
 }
 
 }

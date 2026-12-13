@@ -12,6 +12,8 @@ pub enum InboundProtocol {
     Tcp,
     Kafka,
     RabbitMq,
+    /// In-process receive source. No socket is opened.
+    InMemory,
 }
 
 impl InboundProtocol {
@@ -21,6 +23,7 @@ impl InboundProtocol {
             Self::Tcp => "tcp",
             Self::Kafka => "kafka",
             Self::RabbitMq => "rabbitmq",
+            Self::InMemory => "in_memory",
         }
     }
 }

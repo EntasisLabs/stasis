@@ -41,6 +41,18 @@ pub struct RuntimeSdk {
 /// Preferred public runtime naming.
 pub type StasisRuntime = RuntimeSdk;
 
+crate::async_store! {
+impl crate::ports::outbound::runtime::inbox::Inbox for RuntimeSdk {
+    async fn admit_json(
+        &self,
+        protocol: InboundProtocol,
+        body: &[u8],
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        self.accept_inbound_json(protocol, body).await
+    }
+}
+}
+
 impl RuntimeSdk {
     /// Creates a new facade over a pre-built runtime composition.
     pub fn new(runtime: RuntimeComposition) -> Self {
@@ -281,6 +293,35 @@ impl RuntimeSdk {
             RuntimeComposition::Surreal(rt) => rt.register_consumer(handler),
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => rt.register_consumer(handler),
+        }
+    }
+
+    /// Admits deliveries already waiting on in-memory receive sources.
+    ///
+    /// A duplicate idempotency key is acknowledged and does not insert a second job.
+    pub async fn pump_inbox(&self) -> Result<usize> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.pump_inbox().await,
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.pump_inbox().await,
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.pump_inbox().await,
+        }
+    }
+
+    /// Runs RabbitMQ receive loops until `stop` is signaled.
+    ///
+    /// Reconnects with backoff from 250ms to 8s. In-memory sources stay on [`Self::pump_inbox`].
+    pub async fn serve_inbox(&self, stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
+        {
+            return crate::infrastructure::runtime::rabbitmq_receive::serve(&self.runtime, stop)
+                .await;
+        }
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq")))]
+        {
+            let _ = stop;
+            Ok(())
         }
     }
 

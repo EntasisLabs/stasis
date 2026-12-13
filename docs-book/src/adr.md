@@ -5,7 +5,7 @@
 - Document Type: Architecture Standard
 - Audience: Engineer, Security, Architect
 - Stability: Stable
-- Last Verified: 2026-09-22
+- Last Verified: 2026-12-13
 - Verified Against:
   - docs/adr/README.md
   - docs/adr/ADR-0007-agent-platform-runtime-contracts.md
@@ -14,6 +14,7 @@
   - docs/adr/ADR-0010-federated-job-contract.md
   - docs/adr/ADR-0011-typed-job-framework.md
   - docs/adr/ADR-0012-inbound-job-triggers.md
+  - docs/adr/ADR-0013-receive-endpoints.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -42,6 +43,7 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0010 | Runtime-Neutral Federated Job Contract | Accepted | 2026-08-28 |
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
+| ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
 
 ## Decision Dependency Diagram
 
@@ -72,6 +74,7 @@ flowchart TD
   A1 --> A12[ADR-0012 Inbound Job Triggers]
   A7 --> A12
   A11 --> A12
+  A12 --> A13[ADR-0013 Receive Endpoints]
 ```
 
 ## ADR-0012 Inbound Job Triggers
@@ -81,7 +84,7 @@ flowchart TD
 - Decision: `accept_inbound_json` / `accept_inbound_job` enqueue from one canonical document. The listener supplies `InboundProtocol` (`HttpWebhook`, `Tcp`, `Kafka`, `RabbitMq`) and the kernel dedupes on `idempotency_key`. Listeners stay outside the kernel.
 - Consequences:
   - Positive: webhook, TCP, Kafka, and queue deliveries share enqueue and idempotency.
-  - Tradeoff: hosts still bind the socket or consumer. A crash between receipt and job insert needs a receipt delete before retry.
+  - Tradeoff: HTTP, Kafka, and TCP listeners stay outside the kernel. Receipt and job now commit together (ADR-0013).
 - Plan: [Inbound Job Triggers](../../docs/design/inbound-job-triggers.md)
 - Full ADR: [ADR-0012](../../docs/adr/ADR-0012-inbound-job-triggers.md)
 

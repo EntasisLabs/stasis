@@ -5,15 +5,15 @@ use crate::application::runtime::typed_job::encode_typed_payload;
 use crate::application::telemetry::propagation::W3cTraceIds;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::inbound_trigger::{
-    INBOUND_TRIGGER_SCHEMA_VERSION_V1, InboundAccept, InboundDisposition, InboundJobTrigger,
-    InboundProtocol, InboundTriggerReceipt,
+    INBOUND_TRIGGER_SCHEMA_VERSION_V1, InboundAccept, InboundJobTrigger, InboundProtocol,
+    InboundTriggerReceipt,
 };
 use crate::domain::runtime::job::{BackoffPolicy, NewJob};
 use crate::domain::runtime::placement::PlacementConstraints;
 use crate::domain::runtime::typed_contract::StasisJob;
 use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::id_generator::IdGenerator;
-use crate::ports::outbound::runtime::inbound_trigger_store::{InboundTriggerStore, ReceiptInsert};
+use crate::ports::outbound::runtime::inbound_trigger_store::InboundTriggerStore;
 use crate::ports::outbound::runtime::job_store::JobStore;
 
 #[derive(Debug, Deserialize)]
@@ -138,8 +138,15 @@ pub async fn accept_inbound_trigger(
     trace_ids: &W3cTraceIds,
     trigger: InboundJobTrigger,
 ) -> Result<InboundAccept> {
+    // The receipt store stays in the signature for callers that still hold one.
+    // Admission writes the receipt inside the job store's transaction.
+    let _ = receipts;
     let job_id = ids.try_next_id("job")?;
     let now = clock.now();
+    let correlation_id = trigger
+        .correlation_id
+        .clone()
+        .unwrap_or_else(|| trigger.idempotency_key.clone());
     let receipt = InboundTriggerReceipt {
         idempotency_key: trigger.idempotency_key.clone(),
         protocol: trigger.protocol.as_str().to_string(),
@@ -147,28 +154,14 @@ pub async fn accept_inbound_trigger(
         job_type: trigger.job_type.clone(),
         accepted_at: now,
     };
-    match receipts.insert_if_absent(receipt).await? {
-        ReceiptInsert::Exists(existing) => {
-            return Ok(InboundAccept {
-                disposition: InboundDisposition::Duplicate,
-                job_id: existing.job_id,
-            });
-        }
-        ReceiptInsert::Created => {}
-    }
-
-    let correlation_id = trigger
-        .correlation_id
-        .clone()
-        .unwrap_or_else(|| trigger.idempotency_key.clone());
     let job = NewJob {
-        id: job_id.clone(),
+        id: job_id,
         queue: trigger.queue,
         job_type: trigger.job_type,
         payload_ref: trigger.payload_ref,
         priority: trigger.priority,
         max_attempts: trigger.max_attempts,
-        idempotency_key: trigger.idempotency_key.clone(),
+        idempotency_key: trigger.idempotency_key,
         correlation_id,
         causation_id: format!("inbound:{}", trigger.protocol.as_str()),
         trace_id: trace_ids.next(now),
@@ -178,18 +171,5 @@ pub async fn accept_inbound_trigger(
         backoff_policy: trigger.backoff,
     }
     .into_job();
-
-    if let Err(err) = jobs.insert(job).await {
-        if let Err(rollback) = receipts.delete(&trigger.idempotency_key).await {
-            return Err(StasisError::PortFailure(format!(
-                "inbound job insert failed ({err}); receipt rollback failed ({rollback})"
-            )));
-        }
-        return Err(err);
-    }
-
-    Ok(InboundAccept {
-        disposition: InboundDisposition::Accepted,
-        job_id,
-    })
+    jobs.admit_inbound(receipt, job).await
 }

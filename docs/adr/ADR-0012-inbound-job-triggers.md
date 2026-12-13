@@ -16,7 +16,7 @@
 
 ## Status
 
-Accepted
+Accepted. [ADR-0013](ADR-0013-receive-endpoints.md) supersedes non-goal 1 for the in-memory source and the RabbitMQ listener, and supersedes the two-step receipt-then-job admit. The canonical document and the idempotency key are unchanged.
 
 ## Date
 
@@ -68,7 +68,7 @@ Agent ingress remains the path for turn replies. Outbound publishers remain the 
 
 ## Non-Goals
 
-1. No in-repo HTTP server, Kafka consumer, TCP listener, or Rabbit consumer.
+1. No in-repo HTTP server, Kafka consumer, or TCP listener. RabbitMQ and in-memory listeners are specified by ADR-0013. This non-goal remains for HTTP, Kafka, and TCP.
 2. No replacement of `AgentEventIngress` or waitable turns.
 3. No signature verification in this slice. Hosts authenticate before calling accept.
 4. No per-protocol idempotency namespace. Callers prefix keys when sources can collide.
@@ -84,7 +84,7 @@ Agent ingress remains the path for turn replies. Outbound publishers remain the 
 ### Tradeoffs
 
 1. Hosts still write the socket or consumer loop.
-2. Receipt and job insert are two steps. A crash between them can leave a receipt without a job until an operator deletes the receipt.
+2. Receipt and job insert were two steps. ADR-0013 commits them in one store transaction. A crash rolls both back.
 3. Surreal stores receipts in schemaless `inbound_trigger`, created on first write.
 
 ## Guardrails

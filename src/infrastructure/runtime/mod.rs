@@ -55,6 +55,8 @@ pub mod noop_runtime_metrics;
 pub mod portable_time;
 #[cfg(feature = "transport-rabbitmq")]
 pub mod rabbitmq_lapin_transport_publisher;
+#[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
+pub mod rabbitmq_receive;
 #[cfg(feature = "surreal")]
 pub mod surreal_cluster_forward_outcome_store;
 #[cfg(feature = "surreal")]

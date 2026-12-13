@@ -126,6 +126,7 @@ pub struct JobContextServices {
     pub continuation_store: Arc<dyn JobContinuationStore>,
     pub clock: Arc<dyn Clock>,
     pub id_generator: Arc<dyn IdGenerator>,
+    pub app_services: Arc<super::service_map::ServiceMap>,
 }
 
 #[derive(Clone)]
@@ -141,6 +142,7 @@ pub struct JobContext {
     lease_seconds: i64,
     job: Job,
     services: JobContextServices,
+    app_services: Arc<super::service_map::ServiceMap>,
 }
 
 impl JobContext {
@@ -175,8 +177,27 @@ impl JobContext {
             execution_grant,
             lease_seconds,
             job: job.clone(),
+            app_services: services.app_services.clone(),
             services,
         }
+    }
+
+    /// Service registered on the runtime builder.
+    pub fn service<T>(&self) -> JobResult<Arc<T>>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.app_services.get::<T>().ok_or_else(|| {
+            JobConsumeError::Fatal(format!(
+                "service {} is not registered",
+                std::any::type_name::<T>()
+            ))
+        })
+    }
+
+    /// The builder's service map. A per-message factory uses this to construct a consumer.
+    pub fn services(&self) -> &super::service_map::ServiceMap {
+        &self.app_services
     }
 
     pub fn now(&self) -> DateTime<Utc> {

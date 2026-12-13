@@ -918,6 +918,14 @@ impl JobStore for SurrealJobStore {
             .await?;
         Ok((deleted_receipts, deleted_cleanups))
     }
+
+    async fn admit_inbound(
+        &self,
+        receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt,
+        job: Job,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        SurrealJobStore::admit_inbound_job(self, receipt, job).await
+    }
 }
 }
 
@@ -1296,5 +1304,151 @@ impl SurrealJobStore {
             ));
         }
         Ok(())
+    }
+
+    pub async fn admit_inbound_job(
+        &self,
+        receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt,
+        mut job: Job,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundDisposition};
+        use crate::infrastructure::runtime::surreal_inbound_trigger_store::receipt_record_id;
+
+        job.normalize_new()?;
+        self.initialize_execution_schema().await?;
+        self.db
+            .query("DEFINE TABLE IF NOT EXISTS inbound_trigger SCHEMALESS;")
+            .await
+            .map_err(|err| Self::port_err("define inbound trigger", err))?
+            .check()
+            .map_err(|err| Self::port_err("define inbound trigger", err))?;
+
+        let offered_id = job.id.clone();
+        let receipt_id = receipt_record_id(&receipt.idempotency_key);
+        let record: JobRecord = job.clone().into();
+        #[derive(Clone, Debug, Serialize, SurrealValue)]
+        struct AdmitReceipt {
+            idempotency_key: String,
+            protocol: String,
+            job_id: String,
+            job_type: String,
+            accepted_at: DateTime<Utc>,
+        }
+        let body = AdmitReceipt {
+            idempotency_key: receipt.idempotency_key.clone(),
+            protocol: receipt.protocol.clone(),
+            job_id: receipt.job_id.clone(),
+            job_type: receipt.job_type.clone(),
+            accepted_at: receipt.accepted_at,
+        };
+        let sql = "BEGIN TRANSACTION; \
+            LET $existing = SELECT * FROM ONLY type::record($receipt_table, $receipt_id); \
+            IF $existing = NONE { \
+                CREATE type::record($receipt_table, $receipt_id) CONTENT $receipt; \
+                LET $generation = UPSERT type::record($generation_table,$id) SET epoch = (epoch ?? 0) + 1 RETURN AFTER; \
+                CREATE type::record($table, $id) CONTENT $data; \
+                UPDATE type::record($table,$id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false; \
+            }; \
+            COMMIT TRANSACTION;";
+        let written = self
+            .db
+            .query(sql)
+            .bind(("receipt_table", "inbound_trigger".to_string()))
+            .bind(("receipt_id", receipt_id.clone()))
+            .bind(("receipt", body))
+            .bind((
+                "generation_table",
+                format!("{}_execution_generation", self.table),
+            ))
+            .bind(("table", self.table.clone()))
+            .bind(("id", record.job_id.clone()))
+            .bind(("data", record))
+            .await;
+        match written {
+            Err(err) if Self::already_exists_message(&err) => {}
+            Err(err) => return Err(Self::port_err("admit inbound", err)),
+            Ok(response) => {
+                if let Err(err) = response.check()
+                    && !Self::already_exists_message(&err)
+                {
+                    return Err(Self::port_err("admit inbound", err));
+                }
+            }
+        }
+
+        let stored = self.read_inbound_receipt(&receipt_id).await?;
+        let Some(stored) = stored else {
+            return Err(Self::port_err(
+                "admit inbound",
+                "receipt was not readable after commit",
+            ));
+        };
+        if self.get(&stored.job_id).await?.is_none() {
+            let mut repair = job;
+            repair.id = stored.job_id.clone();
+            repair.idempotency_key = stored.idempotency_key.clone();
+            if let Err(err) = self.insert(repair).await
+                && self.get(&stored.job_id).await?.is_none()
+            {
+                return Err(err);
+            }
+            return Ok(InboundAccept {
+                disposition: InboundDisposition::Accepted,
+                job_id: stored.job_id,
+            });
+        }
+        let disposition = if stored.job_id == offered_id {
+            InboundDisposition::Accepted
+        } else {
+            InboundDisposition::Duplicate
+        };
+        Ok(InboundAccept {
+            disposition,
+            job_id: stored.job_id,
+        })
+    }
+
+    fn already_exists_message(err: &impl std::fmt::Display) -> bool {
+        let message = err.to_string().to_ascii_lowercase();
+        message.contains("already") && message.contains("exist")
+    }
+
+    async fn read_inbound_receipt(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::domain::runtime::inbound_trigger::InboundTriggerReceipt>> {
+        let mut response = match self
+            .db
+            .query("SELECT * FROM type::record($table, $id)")
+            .bind(("table", "inbound_trigger".to_string()))
+            .bind(("id", id.to_string()))
+            .await
+        {
+            Ok(response) => response,
+            Err(err) if err.to_string().contains("does not exist") => return Ok(None),
+            Err(err) => return Err(Self::port_err("read inbound receipt", err)),
+        };
+        #[derive(Deserialize, SurrealValue)]
+        struct Row {
+            idempotency_key: String,
+            protocol: String,
+            job_id: String,
+            job_type: String,
+            accepted_at: DateTime<Utc>,
+        }
+        let rows: Vec<Row> = match response.take(0) {
+            Ok(rows) => rows,
+            Err(err) if err.to_string().contains("does not exist") => return Ok(None),
+            Err(err) => return Err(Self::port_err("decode inbound receipt", err)),
+        };
+        Ok(rows.into_iter().next().map(|row| {
+            crate::domain::runtime::inbound_trigger::InboundTriggerReceipt {
+                idempotency_key: row.idempotency_key,
+                protocol: row.protocol,
+                job_id: row.job_id,
+                job_type: row.job_type,
+                accepted_at: row.accepted_at,
+            }
+        }))
     }
 }

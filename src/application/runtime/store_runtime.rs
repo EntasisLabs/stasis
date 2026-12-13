@@ -62,6 +62,47 @@ use crate::ports::outbound::runtime::runtime_metrics::RuntimeMetrics;
 use crate::ports::outbound::runtime::runtime_tracing::{OtelAttribute, RuntimeTracing};
 
 use crate::application::runtime::job_handler::{JobExecutionOutcome, JobHandler};
+
+struct ArcJobHandler(Arc<dyn JobHandler>);
+
+crate::async_store! {
+impl JobHandler for ArcJobHandler {
+    fn job_type(&self) -> &'static str {
+        self.0.job_type()
+    }
+
+    async fn execute(&self, job: &crate::domain::runtime::job::Job) -> Result<JobExecutionOutcome> {
+        self.0.execute(job).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        job: &crate::domain::runtime::job::Job,
+        ctx: crate::application::runtime::job_context::JobContext,
+    ) -> Result<JobExecutionOutcome> {
+        self.0.execute_with_context(job, ctx).await
+    }
+
+    async fn on_lifecycle_committed(
+        &self,
+        job: &crate::domain::runtime::job::Job,
+        event: &crate::application::runtime::job_lifecycle::JobLifecycleEvent,
+        idempotency_key: &str,
+    ) -> Result<()> {
+        self.0
+            .on_lifecycle_committed(job, event, idempotency_key)
+            .await
+    }
+
+    async fn on_lifecycle(
+        &self,
+        job: &crate::domain::runtime::job::Job,
+        event: &crate::application::runtime::job_lifecycle::JobLifecycleEvent,
+    ) -> Result<()> {
+        self.0.on_lifecycle(job, event).await
+    }
+}
+}
 use crate::ports::outbound::runtime::{
     durable_wait_store::DurableWaitStore, inbound_trigger_store::InboundTriggerStore,
     job_continuation_store::JobContinuationStore,
@@ -88,6 +129,8 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     retention_policy: Arc<RwLock<RetentionPolicy>>,
     in_flight: InFlightMap,
     lifecycle_delivery: Arc<tokio::sync::Mutex<()>>,
+    app_services: Arc<crate::application::runtime::service_map::ServiceMap>,
+    inbox: Arc<crate::application::runtime::receive::InboxSources>,
 }
 
 impl<J, R, O, A, W, Cn, I, L> StoreRuntime<J, R, O, A, W, Cn, I, L>
@@ -141,7 +184,105 @@ where
             retention_policy: Arc::new(RwLock::new(RetentionPolicy::default())),
             in_flight: runtime_job_dx::new_in_flight_map(),
             lifecycle_delivery: Arc::new(tokio::sync::Mutex::new(())),
+            app_services: Arc::new(crate::application::runtime::service_map::ServiceMap::new()),
+            inbox: Arc::new(crate::application::runtime::receive::InboxSources::default()),
         }
+    }
+
+    pub fn set_app_services(
+        &mut self,
+        services: Arc<crate::application::runtime::service_map::ServiceMap>,
+    ) {
+        self.app_services = services;
+    }
+
+    pub fn inbox_sources(&self) -> Arc<crate::application::runtime::receive::InboxSources> {
+        self.inbox.clone()
+    }
+
+    pub async fn install_receive_endpoints(
+        &self,
+        credentials: crate::application::runtime::receive::CredentialStore,
+        endpoints: Vec<crate::application::runtime::receive::EndpointDraft>,
+    ) -> Result<()> {
+        use crate::application::runtime::receive::{PreparedSource, validate_source};
+
+        self.inbox.install_credentials(credentials).await;
+        for endpoint in endpoints {
+            if endpoint.consumers.is_empty() {
+                return Err(StasisError::PortFailure(format!(
+                    "receive endpoint '{}' has no consumer",
+                    endpoint.queue
+                )));
+            }
+            if endpoint.source.is_some() && endpoint.consumers.len() != 1 {
+                return Err(StasisError::PortFailure(format!(
+                    "receive endpoint '{}' admits one message type; add another endpoint for the other consumer",
+                    endpoint.queue
+                )));
+            }
+            let meta = endpoint.consumers[0].meta.clone();
+            for consumer in endpoint.consumers {
+                self.register_handler(ArcJobHandler(consumer.handler))?;
+            }
+            let Some(source) = endpoint.source else {
+                continue;
+            };
+            match validate_source(&endpoint.queue, source, &meta)? {
+                PreparedSource::Memory(source) => self.inbox.push_memory(source).await,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
+                PreparedSource::Rabbit(spec) => self.inbox.push_rabbit(spec).await,
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn pump_inbox(&self) -> Result<usize> {
+        let runtime = self.clone();
+        self.inbox
+            .pump_memory(move |meta, queue, key, envelope| {
+                let runtime = runtime.clone();
+                let meta = meta.clone();
+                let queue = queue.to_string();
+                let key = key.to_string();
+                let envelope = envelope.to_string();
+                Box::pin(async move {
+                    runtime
+                        .admit_received(
+                            crate::domain::runtime::inbound_trigger::InboundProtocol::InMemory,
+                            &meta,
+                            &queue,
+                            &key,
+                            &envelope,
+                        )
+                        .await
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn admit_received(
+        &self,
+        protocol: crate::domain::runtime::inbound_trigger::InboundProtocol,
+        meta: &crate::application::runtime::receive::ConsumerMeta,
+        queue: &str,
+        idempotency_key: &str,
+        payload_ref: &str,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        use crate::domain::runtime::inbound_trigger::InboundJobTrigger;
+        let trigger = InboundJobTrigger {
+            protocol,
+            idempotency_key: idempotency_key.to_string(),
+            job_type: meta.job_type.clone(),
+            payload_ref: payload_ref.to_string(),
+            queue: queue.to_string(),
+            priority: meta.priority,
+            max_attempts: meta.max_attempts.max(1),
+            backoff: meta.backoff.clone(),
+            correlation_id: None,
+            placement: meta.placement.clone(),
+        };
+        self.accept_inbound_trigger(trigger).await
     }
 
     pub fn replace_telemetry(
@@ -184,7 +325,13 @@ where
             .write()
             .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
 
-        handlers.insert(handler.job_type().to_string(), Arc::new(handler));
+        let job_type = handler.job_type().to_string();
+        if handlers.contains_key(&job_type) {
+            return Err(StasisError::PortFailure(format!(
+                "consumer for job type '{job_type}' is already registered"
+            )));
+        }
+        handlers.insert(job_type, Arc::new(handler));
         Ok(())
     }
 
@@ -263,6 +410,7 @@ where
             continuation_store: Arc::new(self.continuation_store.clone()),
             clock: self.clock.clone(),
             id_generator: self.id_generator.clone(),
+            app_services: self.app_services.clone(),
         }
     }
 

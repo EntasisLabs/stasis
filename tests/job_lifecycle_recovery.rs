@@ -49,7 +49,7 @@ impl StasisEvent for ReplicaReady {
 #[derive(Clone)]
 struct RecordingConsumer {
     events: Arc<Mutex<Vec<JobLifecycleEvent>>>,
-    mode: RecordMode,
+    mode: Arc<Mutex<RecordMode>>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +61,8 @@ enum RecordMode {
 #[async_trait]
 impl JobConsumer<PrepareReplica> for RecordingConsumer {
     async fn consume(&self, job: PrepareReplica, ctx: JobContext) -> JobResult<()> {
-        match self.mode {
+        let mode = *self.mode.lock().expect("mode");
+        match mode {
             RecordMode::Success => Ok(()),
             RecordMode::Wait => {
                 let _ready = ctx
@@ -495,9 +496,10 @@ async fn recover_stale_retries_then_dead_letters_crashed_running_job() {
 async fn lifecycle_hooks_fire_for_success_defer_retry_dead_letter_and_cancel() {
     for_each_backend("lifecycle_hooks", |rt| async move {
         let success_events = Arc::new(Mutex::new(Vec::new()));
+        let mode = Arc::new(Mutex::new(RecordMode::Success));
         rt.register_recording(RecordingConsumer {
             events: success_events.clone(),
-            mode: RecordMode::Success,
+            mode: mode.clone(),
         });
         let success_id = rt.enqueue_prepare("success").await;
         rt.process().await.expect("processed success");
@@ -510,12 +512,9 @@ async fn lifecycle_hooks_fire_for_success_defer_retry_dead_letter_and_cancel() {
             JobState::Succeeded
         );
 
-        let wait_events = Arc::new(Mutex::new(Vec::new()));
-        // Re-register wait mode for the same job type (overwrites handler).
-        rt.register_recording(RecordingConsumer {
-            events: wait_events.clone(),
-            mode: RecordMode::Wait,
-        });
+        success_events.lock().unwrap().clear();
+        *mode.lock().unwrap() = RecordMode::Wait;
+        let wait_events = success_events.clone();
         let wait_id = rt.enqueue_prepare("wait").await;
         rt.process().await.expect("processed wait");
         {
@@ -573,10 +572,8 @@ async fn lifecycle_hooks_fire_for_success_defer_retry_dead_letter_and_cancel() {
             );
         }
 
-        let fail_events = Arc::new(Mutex::new(Vec::new()));
-        rt.register_retry(RetryOnceHandler {
-            events: fail_events.clone(),
-        });
+        retry_events.lock().unwrap().clear();
+        let fail_events = retry_events.clone();
         rt.enqueue_raw(raw_job("job-fail-hook", "retry.once", now, 3))
             .await;
         assert!(rt.fail("job-fail-hook").await);

@@ -167,6 +167,12 @@ pub struct StasisRuntimeBuilder {
     runtime_telemetry_tracing: Option<Arc<dyn RuntimeTracing>>,
     #[cfg(feature = "llm-genai")]
     explicit_telemetry_chat_middleware: bool,
+    services: crate::application::runtime::service_map::ServiceMap,
+    credentials: crate::application::runtime::receive::CredentialStore,
+    receive_endpoints: std::sync::Arc<
+        std::sync::Mutex<Vec<crate::application::runtime::receive::EndpointDraft>>,
+    >,
+    configure_error: Option<String>,
 }
 
 /// Handles retained for the composition root after [`StasisRuntimeBuilder::build_with_handles`].
@@ -196,6 +202,33 @@ macro_rules! define_enable_flag_setter {
             self
         }
     };
+}
+
+pub struct ConsumerAttach<T> {
+    builder: StasisRuntimeBuilder,
+    consumer: crate::application::runtime::receive::RegisteredConsumer,
+    _ty: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> ConsumerAttach<T>
+where
+    T: crate::domain::runtime::typed_contract::StasisJob,
+{
+    pub fn from(
+        self,
+        bind: impl Into<crate::application::runtime::receive::ReceiveBind>,
+    ) -> StasisRuntimeBuilder {
+        let queue = T::declaration().queue;
+        let mut endpoint = crate::application::runtime::receive::EndpointBuilder::new(queue);
+        endpoint.push_registered(self.consumer);
+        endpoint.from(bind);
+        self.builder
+            .receive_endpoints
+            .lock()
+            .expect("receive endpoints")
+            .push(endpoint.finish());
+        self.builder
+    }
 }
 
 macro_rules! define_disable_flag_setter {
@@ -249,6 +282,74 @@ impl StasisRuntimeBuilder {
             runtime_telemetry_tracing: None,
             #[cfg(feature = "llm-genai")]
             explicit_telemetry_chat_middleware: false,
+            services: crate::application::runtime::service_map::ServiceMap::new(),
+            credentials: crate::application::runtime::receive::CredentialStore::default(),
+            receive_endpoints: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            configure_error: None,
+        }
+    }
+
+    /// Registers one service by type. A second value of the same type fails at [`Self::build`].
+    pub fn with_service<T>(mut self, service: T) -> Self
+    where
+        T: Send + Sync + 'static,
+    {
+        if let Err(err) = self.services.insert(service) {
+            self.note_error(err.to_string());
+        }
+        self
+    }
+
+    /// Fills the service map the handlers later read with [`JobContext::service`](crate::application::runtime::job_context::JobContext::service).
+    pub fn services(
+        mut self,
+        configure: impl FnOnce(&mut crate::application::runtime::service_map::ServiceMap) -> crate::domain::errors::Result<()>,
+    ) -> Self {
+        if let Err(err) = configure(&mut self.services) {
+            self.note_error(err.to_string());
+        }
+        self
+    }
+
+    /// Stores a broker connection string under `name`. Endpoints keep the name only.
+    pub fn credential(mut self, name: impl Into<String>, connection: impl Into<String>) -> Self {
+        self.credentials.insert(name, connection);
+        self
+    }
+
+    /// Registers consumers for `queue`. Call [`EndpointBuilder::from`](crate::application::runtime::receive::EndpointBuilder::from) to attach a listener.
+    pub fn receive_endpoint(
+        self,
+        queue: impl Into<String>,
+        configure: impl FnOnce(&mut crate::application::runtime::receive::EndpointBuilder),
+    ) -> Self {
+        let mut endpoint = crate::application::runtime::receive::EndpointBuilder::new(queue);
+        configure(&mut endpoint);
+        self.receive_endpoints
+            .lock()
+            .expect("receive endpoints")
+            .push(endpoint.finish());
+        self
+    }
+
+    /// Registers one consumer. [`ConsumerAttach::from`] chooses the queue and the listener.
+    pub fn consumer<T>(
+        self,
+        handler: impl crate::application::runtime::receive::RegisterConsumer<T>,
+    ) -> ConsumerAttach<T>
+    where
+        T: crate::domain::runtime::typed_contract::StasisJob,
+    {
+        ConsumerAttach {
+            builder: self,
+            consumer: handler.into_registered(),
+            _ty: std::marker::PhantomData,
+        }
+    }
+
+    fn note_error(&mut self, message: String) {
+        if self.configure_error.is_none() {
+            self.configure_error = Some(message);
         }
     }
 
@@ -501,7 +602,18 @@ impl StasisRuntimeBuilder {
 
     /// Build the runtime plus MCP bridge handles for the composition root.
     #[cfg_attr(not(feature = "llm-chat"), allow(unused_variables))]
-    pub async fn build_with_handles(self) -> Result<(RuntimeComposition, McpBridgeHandles)> {
+    pub async fn build_with_handles(mut self) -> Result<(RuntimeComposition, McpBridgeHandles)> {
+        let services = std::mem::take(&mut self.services);
+        let credentials = std::mem::take(&mut self.credentials);
+        let endpoints = std::mem::take(
+            &mut *self
+                .receive_endpoints
+                .lock()
+                .map_err(|_| crate::domain::errors::StasisError::PortFailure(
+                    "receive endpoints lock poisoned".into(),
+                ))?,
+        );
+        let configure_error = self.configure_error.take();
         let clock = self
             .clock
             .clone()
@@ -1063,6 +1175,11 @@ impl StasisRuntimeBuilder {
             }
         }
 
+        if let Some(message) = configure_error {
+            return Err(crate::domain::errors::StasisError::PortFailure(message));
+        }
+        install_receive_endpoints(&mut runtime, services, credentials, endpoints).await?;
+
         Ok((
             runtime,
             McpBridgeHandles {
@@ -1091,6 +1208,37 @@ impl StasisRuntimeBuilder {
             wrapped = middleware.wrap(wrapped);
         }
         wrapped
+    }
+}
+
+async fn install_receive_endpoints(
+    runtime: &mut RuntimeComposition,
+    services: crate::application::runtime::service_map::ServiceMap,
+    credentials: crate::application::runtime::receive::CredentialStore,
+    endpoints: Vec<crate::application::runtime::receive::EndpointDraft>,
+) -> crate::domain::errors::Result<()> {
+    let services = std::sync::Arc::new(services);
+    match runtime {
+        RuntimeComposition::InMemory(runtime) => {
+            runtime.set_app_services(services);
+            runtime
+                .install_receive_endpoints(credentials, endpoints)
+                .await
+        }
+        #[cfg(feature = "sqlite")]
+        RuntimeComposition::Sqlite(runtime) => {
+            runtime.set_app_services(services);
+            runtime
+                .install_receive_endpoints(credentials, endpoints)
+                .await
+        }
+        #[cfg(feature = "surreal")]
+        RuntimeComposition::Surreal(runtime) => {
+            runtime.set_app_services(services);
+            runtime
+                .install_receive_endpoints(credentials, endpoints)
+                .await
+        }
     }
 }
 
