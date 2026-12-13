@@ -264,7 +264,9 @@ impl AtomicState {
         use crate::ports::outbound::runtime::job_store::JobStore;
 
         let job_id = job.id.clone();
-        self.run_io(row_engine::Scope::Empty, move |io, views| {
+        // Load this job id so a reused id fails with the same "job already exists"
+        // error the in-memory store returns, instead of a raw UNIQUE constraint.
+        self.run_io(row_engine::Scope::Job(job_id.clone()), move |io, views| {
             let inserted = io.exec(
                 "INSERT INTO inbound_trigger (idempotency_key, protocol, job_id, job_type, accepted_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -279,7 +281,7 @@ impl AtomicState {
             )?;
             if inserted == 0 {
                 let rows = io.query(
-                    "SELECT idempotency_key, protocol, job_id, job_type, accepted_at
+                    "SELECT idempotency_key, protocol, job_id, job_type, CAST(accepted_at AS TEXT)
                      FROM inbound_trigger WHERE idempotency_key = ?1",
                     &[SqlValue::text(&receipt.idempotency_key)],
                 )?;
