@@ -92,6 +92,7 @@ impl
     ) -> Self {
         let job_store = InMemoryJobStore {
             state: Default::default(),
+            inbound: Default::default(),
             clock: clock.clone(),
         };
         Self::from_stores(
@@ -101,7 +102,7 @@ impl
             job_store.native_attempt_store(),
             job_store.native_wait_store(),
             job_store.native_continuation_store(),
-            InMemoryInboundTriggerStore::default(),
+            InMemoryInboundTriggerStore::shared(job_store.inbound.clone()),
             InMemoryResourceLeaseStore::default(),
             clock,
             id_generator,
@@ -154,12 +155,14 @@ pub(crate) struct NativeState {
 #[derive(Clone)]
 pub struct InMemoryJobStore {
     pub(crate) state: Arc<RwLock<NativeState>>,
+    pub(crate) inbound: Arc<RwLock<HashMap<String, crate::domain::runtime::inbound_trigger::InboundTriggerReceipt>>>,
     pub(crate) clock: Arc<dyn Clock>,
 }
 impl Default for InMemoryJobStore {
     fn default() -> Self {
         Self {
             state: Default::default(),
+            inbound: Default::default(),
             clock: Arc::new(SystemClock),
         }
     }
@@ -422,6 +425,63 @@ impl JobStore for InMemoryJobStore {
         job.version = 0;
         state.jobs.insert(id.clone(), job);
         Ok(id)
+    }
+    async fn admit_inbound(
+        &self,
+        receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt,
+        mut job: Job,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundDisposition};
+        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+            return Err(StasisError::PortFailure(
+                "insert requires a new enqueued job without terminal output".into(),
+            ));
+        }
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        let mut inbound = self
+            .inbound
+            .write()
+            .map_err(|_| StasisError::PortFailure("inbound trigger store lock poisoned".into()))?;
+        if let Some(existing) = inbound.get(&receipt.idempotency_key).cloned() {
+            if state.jobs.contains_key(&existing.job_id) {
+                return Ok(InboundAccept {
+                    disposition: InboundDisposition::Duplicate,
+                    job_id: existing.job_id,
+                });
+            }
+            job.id = existing.job_id.clone();
+            job.idempotency_key = existing.idempotency_key.clone();
+            let id = job.id.clone();
+            issue_incarnation(&mut state, &mut job)?;
+            job.wakeup_pending = false;
+            job.execution_epoch = 0;
+            job.version = 0;
+            state.jobs.insert(id.clone(), job);
+            return Ok(InboundAccept {
+                disposition: InboundDisposition::Accepted,
+                job_id: id,
+            });
+        }
+        if state.jobs.contains_key(&job.id) {
+            return Err(StasisError::PortFailure("job already exists".into()));
+        }
+        let id = job.id.clone();
+        issue_incarnation(&mut state, &mut job)?;
+        job.wakeup_pending = false;
+        job.execution_epoch = 0;
+        job.version = 0;
+        state.jobs.insert(id.clone(), job);
+        inbound.insert(receipt.idempotency_key.clone(), receipt);
+        Ok(InboundAccept {
+            disposition: InboundDisposition::Accepted,
+            job_id: id,
+        })
     }
     async fn save(&self, mut job: Job) -> Result<()> {
         let mut state = self

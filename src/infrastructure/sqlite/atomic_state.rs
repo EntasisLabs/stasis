@@ -121,6 +121,7 @@ impl AtomicState {
         let loaded = row_engine::load(io, scope)?;
         let jobs = InMemoryJobStore {
             state: Arc::new(RwLock::new(loaded.state)),
+            inbound: Default::default(),
             clock: self.clock.clone(),
         };
         let recurring = InMemoryRecurringStore {
@@ -248,5 +249,127 @@ impl AtomicState {
                 row_engine::prune_retained(&mut io, receipt_cutoff, cleanup_cutoff)
             }),
         }
+    }
+
+    /// Receipt and job commit together. `ON CONFLICT` on the receipt primary key
+    /// is the race gate: the loser reads the winner's job id and does not insert.
+    pub fn admit_inbound(
+        &self,
+        receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt,
+        job: crate::domain::runtime::job::Job,
+    ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
+        use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundDisposition};
+        use crate::infrastructure::sqlite::codec::encode_time;
+        use crate::infrastructure::sqlite::executor::SqlValue;
+        use crate::ports::outbound::runtime::job_store::JobStore;
+
+        let job_id = job.id.clone();
+        self.run_io(row_engine::Scope::Empty, move |io, views| {
+            let inserted = io.exec(
+                "INSERT INTO inbound_trigger (idempotency_key, protocol, job_id, job_type, accepted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(idempotency_key) DO NOTHING",
+                &[
+                    SqlValue::text(&receipt.idempotency_key),
+                    SqlValue::text(&receipt.protocol),
+                    SqlValue::text(&receipt.job_id),
+                    SqlValue::text(&receipt.job_type),
+                    SqlValue::Integer(encode_time(receipt.accepted_at)),
+                ],
+            )?;
+            if inserted == 0 {
+                let rows = io.query(
+                    "SELECT idempotency_key, protocol, job_id, job_type, accepted_at
+                     FROM inbound_trigger WHERE idempotency_key = ?1",
+                    &[SqlValue::text(&receipt.idempotency_key)],
+                )?;
+                let Some(row) = rows.into_iter().next() else {
+                    return Err(err("inbound receipt conflict had no row"));
+                };
+                let existing_job_id = row.text(2)?;
+                let present = !io
+                    .query(
+                        "SELECT job_id FROM runtime_job WHERE job_id = ?1",
+                        &[SqlValue::text(&existing_job_id)],
+                    )?
+                    .is_empty();
+                if present {
+                    return Ok(InboundAccept {
+                        disposition: InboundDisposition::Duplicate,
+                        job_id: existing_job_id,
+                    });
+                }
+                let mut repair = job;
+                repair.id = existing_job_id.clone();
+                repair.idempotency_key = row.text(0)?;
+                ready(JobStore::insert(&views.jobs, repair))?;
+                return Ok(InboundAccept {
+                    disposition: InboundDisposition::Accepted,
+                    job_id: existing_job_id,
+                });
+            }
+            ready(JobStore::insert(&views.jobs, job))?;
+            Ok(InboundAccept {
+                disposition: InboundDisposition::Accepted,
+                job_id,
+            })
+        })
+    }
+
+    fn run_io<T>(
+        &self,
+        scope: row_engine::Scope,
+        operation: impl FnOnce(&mut dyn row_engine::SqlIo, &Views) -> Result<T>,
+    ) -> Result<T> {
+        match &self.backend {
+            Backend::Executor(executor) => {
+                let mut operation = Some(operation);
+                transaction_result(executor.as_ref(), &mut || {
+                    let op = operation
+                        .take()
+                        .ok_or_else(|| err("transaction callback invoked twice"))?;
+                    let mut io = ExecIo(executor.as_ref());
+                    self.apply_io(&mut io, &scope, op)
+                })
+            }
+            #[cfg(feature = "sqlite")]
+            Backend::Native(session) => session.with_tx(|tx| {
+                let mut io = super::session::TxIo { tx };
+                self.apply_io(&mut io, &scope, operation)
+            }),
+        }
+    }
+
+    fn apply_io<T>(
+        &self,
+        io: &mut dyn row_engine::SqlIo,
+        scope: &row_engine::Scope,
+        operation: impl FnOnce(&mut dyn row_engine::SqlIo, &Views) -> Result<T>,
+    ) -> Result<T> {
+        let loaded = row_engine::load(io, scope)?;
+        let jobs = InMemoryJobStore {
+            state: Arc::new(RwLock::new(loaded.state)),
+            inbound: Default::default(),
+            clock: self.clock.clone(),
+        };
+        let recurring = InMemoryRecurringStore {
+            defs: Arc::new(RwLock::new(loaded.recurring)),
+        };
+        let views = Views {
+            jobs: jobs.clone(),
+            recurring: recurring.clone(),
+        };
+        let result = operation(io, &views)?;
+        let state = jobs.state.read().map_err(err)?.clone();
+        let recurring = recurring.defs.read().map_err(err)?.clone();
+        row_engine::flush(
+            io,
+            &row_engine::WorkingSet {
+                before: loaded.before,
+                state,
+                recurring,
+            },
+        )?;
+        Ok(result)
     }
 }

@@ -10,6 +10,12 @@ pub struct InMemoryInboundTriggerStore {
     receipts: Arc<RwLock<HashMap<String, InboundTriggerReceipt>>>,
 }
 
+impl InMemoryInboundTriggerStore {
+    pub(crate) fn shared(receipts: Arc<RwLock<HashMap<String, InboundTriggerReceipt>>>) -> Self {
+        Self { receipts }
+    }
+}
+
 fn lock_err() -> StasisError {
     StasisError::PortFailure("inbound trigger store lock poisoned".into())
 }

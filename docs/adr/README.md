@@ -5,7 +5,7 @@
 - Document Type: Architecture Standard
 - Audience: Engineer, Security, Architect
 - Stability: Stable
-- Last Verified: 2026-09-22
+- Last Verified: 2026-12-13
 - Verified Against:
   - docs/adr/README.md
   - docs/adr/ADR-0007-agent-platform-runtime-contracts.md
@@ -14,6 +14,7 @@
   - docs/adr/ADR-0010-federated-job-contract.md
   - docs/adr/ADR-0011-typed-job-framework.md
   - docs/adr/ADR-0012-inbound-job-triggers.md
+  - docs/adr/ADR-0013-receive-endpoints.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -42,6 +43,7 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0010 | Runtime-Neutral Federated Job Contract | Accepted | 2026-08-28 |
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
+| ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
 
 ## Decision Dependency Diagram
 
@@ -72,16 +74,27 @@ flowchart TD
   A1 --> A12[ADR-0012 Inbound Job Triggers]
   A7 --> A12
   A11 --> A12
+  A12 --> A13[ADR-0013 Receive Endpoints]
 ```
+
+## ADR-0013 Receive Endpoints and a Durable Inbox
+
+- Status: Accepted
+- Context: Inbound admit wrote the receipt and the job as two commits, so a crash between them could drop a message. Consumers were registered after build and a duplicate job type was overwritten. Handlers had no service lookup.
+- Decision: `admit_inbound` commits the receipt and the job in one store transaction. Consumers are registered on `StasisRuntimeBuilder` with `receive_endpoint` or `consumer().from(...)`. `ctx.service::<T>()` reads the builder's type map. In-memory and RabbitMQ listeners ack only after that commit.
+- Consequences:
+  - Positive: a crash or a concurrent delivery cannot lose the job or insert it twice. Registration matches the MassTransit shape closely enough to extend later.
+  - Tradeoff: a source admits one message type. HTTP and Kafka listeners are named and refused at build.
+- Full ADR: [ADR-0013-receive-endpoints.md](ADR-0013-receive-endpoints.md)
 
 ## ADR-0012 Inbound Job Triggers
 
-- Status: Accepted
+- Status: Accepted. ADR-0013 supersedes the listener non-goal for in-memory and RabbitMQ, and the two-step admit.
 - Context: Outbound webhook, TCP, Kafka, and RabbitMQ publishers push lifecycle events. Agent ingress only completes a parked turn. External sources still cannot start a job through one contract.
-- Decision: `accept_inbound_json` / `accept_inbound_job` enqueue from one canonical document. The listener supplies `InboundProtocol` (`HttpWebhook`, `Tcp`, `Kafka`, `RabbitMq`) and the kernel dedupes on `idempotency_key`. Listeners stay outside the kernel.
+- Decision: `accept_inbound_json` / `accept_inbound_job` enqueue from one canonical document. The listener supplies `InboundProtocol` (`HttpWebhook`, `Tcp`, `Kafka`, `RabbitMq`, `InMemory`) and the kernel dedupes on `idempotency_key`.
 - Consequences:
   - Positive: webhook, TCP, Kafka, and queue deliveries share enqueue and idempotency.
-  - Tradeoff: hosts still bind the socket or consumer. A crash between receipt and job insert needs a receipt delete before retry.
+  - Tradeoff: HTTP, Kafka, and TCP listeners stay outside the kernel. Receipt and job now commit together (ADR-0013).
 - Plan: [design/inbound-job-triggers.md](../design/inbound-job-triggers.md)
 - Full ADR: [ADR-0012-inbound-job-triggers.md](ADR-0012-inbound-job-triggers.md)
 

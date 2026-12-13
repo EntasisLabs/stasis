@@ -374,6 +374,89 @@ let _ = accepted.disposition; // Accepted the first time, Duplicate after that.
 # }
 ```
 
+### Receive endpoints
+
+Register a consumer while the runtime is built, and choose where its messages come from. The endpoint name is the queue the listener admits onto. The handler reads services from the builder with `ctx.service::<T>()`. A second registration of the same job type is an error.
+
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct OrderPlaced { order_id: String }
+# impl StasisJob for OrderPlaced {
+#     const NAME: &'static str = "orders.placed";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# struct Handler;
+# #[async_trait]
+# impl JobConsumer<OrderPlaced> for Handler {
+#     async fn consume(&self, _job: OrderPlaced, ctx: JobContext) -> JobResult<()> {
+#         let _label = ctx.service::<String>()?;
+#         Ok(())
+#     }
+# }
+# async fn demo() -> Result<()> {
+let source = Transport::in_memory().queue("orders");
+let ingress = source.ingress();
+let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+    .with_service("hello".to_string())
+    .receive_endpoint("orders", |endpoint| {
+        endpoint.from(source);
+        endpoint.consumer::<OrderPlaced>(Handler);
+    })
+    .build()
+    .await?;
+let stasis = RuntimeSdk::new(runtime);
+let _ = ingress.publish("order-1", br#"{"order_id":"o-1"}"#);
+let _ = stasis.pump_inbox().await?;
+let _ = stasis.process_once("orders", "worker").await?;
+# Ok(())
+# }
+```
+
+The same registration as one chain, when the queue lives on the source:
+
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use stasis::prelude::*;
+# #[derive(Serialize, Deserialize)]
+# struct OrderPlaced { order_id: String }
+# impl StasisJob for OrderPlaced {
+#     const NAME: &'static str = "orders.placed";
+#     const VERSION: u32 = 1;
+#     type Output = ();
+# }
+# struct Handler;
+# #[async_trait]
+# impl JobConsumer<OrderPlaced> for Handler {
+#     async fn consume(&self, _job: OrderPlaced, _ctx: JobContext) -> JobResult<()> { Ok(()) }
+# }
+# async fn demo() -> Result<()> {
+# let source = Transport::in_memory().queue("orders");
+let _runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+    .consumer::<OrderPlaced>(Handler)
+    .from(source)
+    .build()
+    .await?;
+# Ok(())
+# }
+```
+
+RabbitMQ (feature `transport-rabbitmq`) uses the same chain. The address has no userinfo. The connection string is stored under a credential name:
+
+```text
+.credential("orders-bus", "amqp://user:pass@rabbit.internal:5672/%2f")
+.consumer::<OrderPlaced>(Handler)
+.from(
+    Transport::rabbitmq("amqp://rabbit.internal:5672/%2f")
+        .queue("orders")
+        .credential_ref("orders-bus"),
+)
+```
+
+`serve_inbox` runs that listener. It acks only after the job is committed, rejects poison messages without requeue, and reconnects with backoff from 250ms to 8s. HTTP and Kafka source types are reserved for a later listener.
+
 ### Leases and fencing tokens
 
 Take an exclusive, expiring lease on any resource. The fencing token lets a downstream write reject a holder whose lease has already moved on.
