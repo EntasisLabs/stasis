@@ -217,7 +217,7 @@ Action routes return HTML fragments suitable for HTMX swap targets.
 ```bash
 curl -sS -X POST http://127.0.0.1:3007/action/workflows/run-draft \
   -H 'content-type: application/json' \
-  -H 'authorization: Bearer replace-me' \
+  -H 'authorization: Bearer <YOUR_TOKEN>' \
   -d '{
     "workflow_id": "wf-search",
     "queue": "default",
