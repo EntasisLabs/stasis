@@ -27,7 +27,7 @@ use cron::Schedule;
 use stasis::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS;
 use stasis::application::runtime::store_runtime::StoreRuntime;
 use stasis::domain::runtime::job::{BackoffPolicy, Job, JobState};
-use stasis::domain::runtime::recurring::RecurringDefinition;
+use stasis::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
 use stasis::domain::runtime::resource_lease::{FencingToken, ResourceKey};
 use stasis::ports::outbound::runtime::job_store::JobStore;
 use stasis::ports::outbound::runtime::recurring_store::RecurringStore;
@@ -893,6 +893,9 @@ impl World {
         if faults.crash_after_lease {
             out.extend(self.crash(op, handler));
         }
+        if faults.crash_after_recurring_enqueue {
+            out.extend(self.crash_after_recurring_enqueue());
+        }
         if faults.step_commit_lost {
             out.extend(self.lost_step_commit(op, handler));
         }
@@ -1031,6 +1034,48 @@ impl World {
                 rec.lease_owner = Some("sim-scheduler".into());
                 rec.lease_expires_at =
                     Some(world.now + Duration::seconds(DEFAULT_JOB_LEASE_SECONDS));
+            }
+        }
+        vec![world]
+    }
+
+    /// The fire is stored. The schedule lease is held and `next_run_at` is not moved.
+    fn crash_after_recurring_enqueue(&self) -> Vec<World> {
+        let mut world = self.clone();
+        let now = world.now;
+        let mut due: Vec<String> = world
+            .recurring
+            .values()
+            .filter(|rec| rec.enabled && rec.next_run_at <= now && lease_free(rec, now))
+            .map(|rec| rec.id.clone())
+            .collect();
+        due.sort();
+        for id in due {
+            let Some(rec) = world.recurring.get(&id).cloned() else {
+                continue;
+            };
+            let seq = world.next_seq;
+            world.next_seq = world.next_seq.saturating_add(1);
+            let job_id = format!("{}-{seq}", rec.id);
+            let key = recurring_fire_key(&rec.id, rec.next_run_at);
+            if !world.jobs.contains_key(&job_id) && !world.keys.contains_key(&key) {
+                let defaults = BackoffPolicy::default();
+                world.insert(SJob::fresh(
+                    job_id,
+                    rec.queue.clone(),
+                    key,
+                    now + Duration::seconds(rec.jitter.max(0)),
+                    JobShape {
+                        priority: 100,
+                        max_attempts: rec.max_attempts,
+                        base_delay: defaults.base_delay_seconds,
+                        max_delay: defaults.max_delay_seconds,
+                    },
+                ));
+            }
+            if let Some(row) = world.recurring.get_mut(&id) {
+                row.lease_owner = Some("sim-scheduler".into());
+                row.lease_expires_at = Some(now + Duration::seconds(DEFAULT_JOB_LEASE_SECONDS));
             }
         }
         vec![world]
@@ -1214,6 +1259,7 @@ impl World {
             let seq = world.next_seq;
             world.next_seq = world.next_seq.saturating_add(1);
             let job_id = format!("{}-{seq}", rec.id);
+            let key = recurring_fire_key(&rec.id, rec.next_run_at);
             if world.jobs.contains_key(&job_id) {
                 if let Some(row) = world.recurring.get_mut(&id) {
                     row.lease_owner = Some("sim-scheduler".into());
@@ -1222,18 +1268,20 @@ impl World {
                 return vec![world];
             }
             let defaults = BackoffPolicy::default();
-            world.insert(SJob::fresh(
-                job_id,
-                rec.queue.clone(),
-                format!("recurring:{}:{}", rec.id, now.timestamp()),
-                now + Duration::seconds(rec.jitter.max(0)),
-                JobShape {
-                    priority: 100,
-                    max_attempts: rec.max_attempts,
-                    base_delay: defaults.base_delay_seconds,
-                    max_delay: defaults.max_delay_seconds,
-                },
-            ));
+            if !world.keys.contains_key(&key) {
+                world.insert(SJob::fresh(
+                    job_id,
+                    rec.queue.clone(),
+                    key,
+                    now + Duration::seconds(rec.jitter.max(0)),
+                    JobShape {
+                        priority: 100,
+                        max_attempts: rec.max_attempts,
+                        base_delay: defaults.base_delay_seconds,
+                        max_delay: defaults.max_delay_seconds,
+                    },
+                ));
+            }
             let next = match next_cron(&rec.cron, &rec.timezone, now) {
                 Ok(next) => next,
                 Err(_) => {

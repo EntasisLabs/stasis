@@ -46,7 +46,7 @@ use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundProtocol};
 use crate::domain::runtime::job::{Job, JobState, NewJob};
 use crate::domain::runtime::job_attempt::JobAttempt;
 use crate::domain::runtime::outbox::{OutboxEvent, OutboxPublishPolicy, OutboxStatus};
-use crate::domain::runtime::recurring::RecurringDefinition;
+use crate::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
 use crate::domain::runtime::resource_lease::{FencingToken, OwnerId, ResourceKey, ResourceLease};
 use crate::domain::runtime::typed_contract::{StasisEvent, StasisJob};
 use crate::infrastructure::runtime::portable_time::Instant;
@@ -898,6 +898,32 @@ where
         now: DateTime<Utc>,
         scheduler_id: &str,
     ) -> Result<usize> {
+        self.materialize_recurring_inner(now, scheduler_id, true)
+            .await
+    }
+
+    /// Lease due definitions and enqueue their fires, then return before the
+    /// schedule is saved.
+    ///
+    /// `lease_due` has already persisted the lease. A process that dies here
+    /// leaves `next_run_at` unchanged. The next materialize, after the lease
+    /// expires, enqueues the same [`recurring_fire_key`] and collapses to the
+    /// job stored on the first attempt. The sim crash fault calls this.
+    pub async fn enqueue_due_recurring_without_advancing(
+        &self,
+        now: DateTime<Utc>,
+        scheduler_id: &str,
+    ) -> Result<usize> {
+        self.materialize_recurring_inner(now, scheduler_id, false)
+            .await
+    }
+
+    async fn materialize_recurring_inner(
+        &self,
+        now: DateTime<Utc>,
+        scheduler_id: &str,
+        advance: bool,
+    ) -> Result<usize> {
         let due = self
             .recurring_store
             .lease_due(now, scheduler_id, 30)
@@ -910,44 +936,54 @@ where
                 continue;
             }
 
-            let id = self
-                .id_generator
-                .allocate(&definition.id)
-                .await?
-                .to_string();
-
-            let scheduled_at = now + Duration::seconds(definition.jitter_seconds.max(0));
-
-            let job = NewJob {
-                id,
-                queue: definition.queue.clone(),
-                job_type: definition.job_type.clone(),
-                payload_ref: definition.payload_template_ref.clone(),
-                priority: 100,
-                max_attempts: definition.max_attempts,
-                idempotency_key: format!("recurring:{}:{}", definition.id, now.timestamp()),
-                correlation_id: definition.id.clone(),
-                causation_id: definition.id.clone(),
-                trace_id: trace_id_for_enqueue(|| definition.id.clone()),
-                input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(
-                    definition.payload_template_ref.clone(),
-                )),
-                placement: crate::domain::runtime::placement::PlacementConstraints::default(),
-                scheduled_at,
-                backoff_policy: Default::default(),
-            };
-
-            self.enqueue(job).await?;
+            let inserted = self.enqueue_recurring_fire(&definition, now).await?;
+            if inserted {
+                produced += 1;
+            }
+            if !advance {
+                continue;
+            }
 
             definition.last_run_at = Some(now);
             definition.next_run_at = definition.compute_next_run_at(now)?;
             definition.lease_owner = None;
             definition.lease_expires_at = None;
             self.recurring_store.save(definition).await?;
-            produced += 1;
         }
 
         Ok(produced)
+    }
+
+    async fn enqueue_recurring_fire(
+        &self,
+        definition: &RecurringDefinition,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let id = self.id_generator.allocate(&definition.id).await?;
+        let scheduled_at = now + Duration::seconds(definition.jitter_seconds.max(0));
+        let job = NewJob {
+            id: id.clone(),
+            queue: definition.queue.clone(),
+            job_type: definition.job_type.clone(),
+            payload_ref: definition.payload_template_ref.clone(),
+            priority: 100,
+            max_attempts: definition.max_attempts,
+            idempotency_key: recurring_fire_key(&definition.id, definition.next_run_at),
+            correlation_id: definition.id.clone(),
+            causation_id: definition.id.clone(),
+            trace_id: trace_id_for_enqueue(|| definition.id.clone()),
+            input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(
+                definition.payload_template_ref.clone(),
+            )),
+            placement: crate::domain::runtime::placement::PlacementConstraints::default(),
+            scheduled_at,
+            backoff_policy: Default::default(),
+        };
+        let stored = self
+            .job_store
+            .insert_if_new_idempotency_key(job.into_job())
+            .await?;
+        Ok(stored == id)
     }
 
     pub async fn process_once(

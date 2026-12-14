@@ -455,6 +455,12 @@ where
             .await;
             format!("{proc}; crash after-commit")
         }
+        CrashKind::AfterRecurringEnqueue => {
+            let produced = runtime
+                .enqueue_due_recurring_without_advancing(now, "sim-scheduler")
+                .await?;
+            format!("crash recurring-enqueue {produced}")
+        }
     };
     *runtime = spine.rebuild();
     boot(runtime, rig, false).await?;

@@ -28,6 +28,9 @@ pub enum CrashKind {
     /// Finish `process_once` (the commit is durable), then drop the runtime
     /// before the supervisor keeps the result.
     AfterCommit,
+    /// Enqueue the due recurring fire, then drop the runtime before the
+    /// schedule's `next_run_at` is saved.
+    AfterRecurringEnqueue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +59,8 @@ pub struct FaultPlan {
     pub sql_rollback_in_body: bool,
     pub lost_commit_ack: bool,
     pub crash_after_lease: bool,
+    /// Recurring fire is stored and the schedule row is still the old fire.
+    pub crash_after_recurring_enqueue: bool,
     /// This step's advance does not move time.
     pub clock_stall: bool,
     /// Extra forward seconds on this step's advance, or the jump on `Op::Fault`.
@@ -84,6 +89,7 @@ impl Default for FaultPlan {
             sql_rollback_in_body: false,
             lost_commit_ack: false,
             crash_after_lease: false,
+            crash_after_recurring_enqueue: false,
             clock_stall: false,
             clock_extra_secs: 0,
             timeout_secs: 0,
@@ -108,6 +114,7 @@ impl FaultPlan {
             sql_rollback_in_body: false,
             lost_commit_ack: false,
             crash_after_lease: false,
+            crash_after_recurring_enqueue: false,
             clock_stall: false,
             clock_extra_secs: 0,
             timeout_secs: 0,
@@ -124,6 +131,7 @@ impl FaultPlan {
         view.sql_rollback_in_body = false;
         view.lost_commit_ack = false;
         view.crash_after_lease = false;
+        view.crash_after_recurring_enqueue = false;
         view.clock_stall = false;
         view.clock_extra_secs = 0;
         view.timeout_secs = 0;
@@ -135,6 +143,9 @@ impl FaultPlan {
             // The runner takes the crash and does not arm the SQL fault.
             if kind == CrashKind::MidLease {
                 view.crash_after_lease = true;
+            }
+            if kind == CrashKind::AfterRecurringEnqueue {
+                view.crash_after_recurring_enqueue = true;
             }
             return view;
         }
@@ -195,7 +206,17 @@ impl FaultPlan {
     }
 
     pub fn crash(&self, index: usize, op: &Op) -> Option<CrashKind> {
-        if !self.live || !matches!(op, Op::Process { .. }) {
+        if !self.live {
+            return None;
+        }
+        if matches!(op, Op::Materialize) {
+            let roll = hash_key(&format!("crash-recur{index}"), self.crash_seed, 0) % 8;
+            if roll == 0 {
+                return Some(CrashKind::AfterRecurringEnqueue);
+            }
+            return None;
+        }
+        if !matches!(op, Op::Process { .. }) {
             return None;
         }
         let roll = hash_key(&format!("crash{index}"), self.crash_seed, 0) % 7;

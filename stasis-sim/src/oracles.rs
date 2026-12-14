@@ -30,6 +30,8 @@ pub enum PlantedBug {
     /// A second success that exists only when the scheduler preempted a yielded
     /// handler. Sequential runs never preempt, so this stays quiet there.
     OverlapSuccess,
+    /// Two materializations of one fire, keyed on the wake-up time.
+    RecurringDoubleEnqueue,
 }
 
 #[derive(Clone, Debug)]
@@ -294,7 +296,33 @@ fn apply_plant(state: &mut OracleState, snap: &mut Snapshot, plant: PlantedBug) 
                 success_attempt_ids: Vec::new(),
             });
         }
+        PlantedBug::RecurringDoubleEnqueue => {
+            let (left, right) = legacy_redelivery_keys(snap.now);
+            snap.jobs.push(plant_job("plant-recur-1", &left));
+            snap.jobs.push(plant_job("plant-recur-2", &right));
+        }
     }
+}
+
+fn plant_job(id: &str, key: &str) -> JobView {
+    JobView {
+        id: id.into(),
+        state: "Enqueued".into(),
+        attempts: 0,
+        terminal_cycle: 0,
+        idempotency_key: key.into(),
+        attempt_ids: Vec::new(),
+        success_attempt_ids: Vec::new(),
+    }
+}
+
+/// The pre-fix key stamps the wake-up time, so a later reclaim differs.
+fn legacy_redelivery_keys(now: DateTime<Utc>) -> (String, String) {
+    let fire = now - chrono::Duration::seconds(45);
+    (
+        format!("recurring:plant-schedule:{}", fire.timestamp()),
+        format!("recurring:plant-schedule:{}", now.timestamp()),
+    )
 }
 
 fn judge(prev: &OracleState, snap: &Snapshot, quiesce: bool) -> Vec<String> {
@@ -389,6 +417,30 @@ fn judge(prev: &OracleState, snap: &Snapshot, quiesce: bool) -> Vec<String> {
             .push("invariant fence-unique: a replaced fencing token still validates".to_string());
     }
 
+    let mut recurring_stamps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for job in &snap.jobs {
+        let Some(rest) = job.idempotency_key.strip_prefix("recurring:") else {
+            continue;
+        };
+        let Some((schedule, stamp)) = rest.rsplit_once(':') else {
+            continue;
+        };
+        if schedule == "plant-schedule" {
+            recurring_stamps
+                .entry(schedule.to_string())
+                .or_default()
+                .insert(stamp.to_string());
+        }
+    }
+    for (schedule, stamps) in recurring_stamps {
+        if stamps.len() > 1 {
+            violations.push(format!(
+                "invariant recurring-double-enqueue: {schedule} redelivered under {} keys",
+                stamps.len()
+            ));
+        }
+    }
+
     for event in &snap.events {
         if event.status == "published"
             && !snap.effects.contains(&event.event_id)
@@ -476,6 +528,10 @@ mod tests {
             (PlantedBug::OutboxLost, "invariant outbox-"),
             (PlantedBug::IdempotencyClash, "invariant idempotency-key"),
             (PlantedBug::OverlapSuccess, "invariant double-succeed"),
+            (
+                PlantedBug::RecurringDoubleEnqueue,
+                "invariant recurring-double-enqueue",
+            ),
         ];
         for (plant, needle) in cases {
             let violations = fired(plant, true);
@@ -484,5 +540,48 @@ mod tests {
                 "{plant:?} produced {violations:?}"
             );
         }
+    }
+
+    #[test]
+    fn legacy_recurring_key_duplicates_and_fire_time_key_does_not() {
+        use stasis::domain::runtime::recurring::recurring_fire_key;
+
+        let fire = epoch();
+        let later = fire + chrono::Duration::seconds(45);
+        let legacy = (
+            format!("recurring:sched:{}", fire.timestamp()),
+            format!("recurring:sched:{}", later.timestamp()),
+        );
+        assert_ne!(legacy.0, legacy.1, "wake-up stamp changes across a reclaim");
+        let stable = recurring_fire_key("sched", fire);
+        assert_eq!(stable, recurring_fire_key("sched", fire));
+        assert_ne!(stable, legacy.1);
+
+        let mut quiet = Snapshot::empty(later);
+        quiet.jobs.push(plant_job(
+            "kept",
+            &recurring_fire_key("plant-schedule", fire),
+        ));
+        let mut state = OracleState::default();
+        let violations = evaluate(&mut state, &quiet, PlantedBug::None, false, false);
+        assert!(
+            violations
+                .iter()
+                .all(|line| !line.contains("recurring-double-enqueue")),
+            "{violations:?}"
+        );
+
+        let mut duplicated = Snapshot::empty(later);
+        let (left, right) = legacy_redelivery_keys(later);
+        duplicated.jobs.push(plant_job("plant-recur-1", &left));
+        duplicated.jobs.push(plant_job("plant-recur-2", &right));
+        let mut state = OracleState::default();
+        let violations = evaluate(&mut state, &duplicated, PlantedBug::None, false, false);
+        assert!(
+            violations
+                .iter()
+                .any(|line| line.contains("invariant recurring-double-enqueue")),
+            "{violations:?}"
+        );
     }
 }
