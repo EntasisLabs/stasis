@@ -18,6 +18,7 @@ pub mod executor_lease_store;
 pub mod executor_workflow_store;
 pub mod identity_memory_store;
 pub mod migrate;
+pub mod poison_store;
 mod row_engine;
 mod runtime_import;
 pub mod safety_stores;

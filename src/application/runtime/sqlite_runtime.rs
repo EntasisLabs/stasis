@@ -104,6 +104,9 @@ impl
         metrics: Arc<dyn RuntimeMetrics>,
         tracing: Arc<dyn RuntimeTracing>,
     ) -> Self {
+        let poison = Arc::new(
+            crate::infrastructure::sqlite::poison_store::SqlPoisonStore::new(session.executor()),
+        );
         Self::from_stores(
             SqliteJobStore::new(session.clone()).with_clock(clock.clone()),
             SqliteRecurringStore::new(session.clone()).with_clock(clock.clone()),
@@ -118,5 +121,6 @@ impl
             metrics,
             tracing,
         )
+        .with_poison_store(poison)
     }
 }

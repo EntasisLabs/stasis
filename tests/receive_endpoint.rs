@@ -181,3 +181,52 @@ async fn duplicate_consumer_registration_is_an_error() {
         .is_err()
     );
 }
+
+struct Billing;
+struct AuditLog;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Tick;
+
+impl StasisJob for Tick {
+    const NAME: &'static str = "tick";
+    const VERSION: u32 = 1;
+    type Output = ();
+}
+
+struct TickHandler;
+
+#[async_trait]
+impl JobConsumer<Tick> for TickHandler {
+    async fn consume(&self, _job: Tick, _ctx: JobContext) -> JobResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn build_lists_every_missing_service() {
+    let err = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_service(Greeter {
+            label: "hi".into(),
+        })
+        .receive_endpoint("billing", |endpoint| {
+            endpoint.consumer(OrderHandler {
+                hits: Arc::new(AtomicUsize::new(0)),
+                seen: Arc::new(Mutex::new(String::new())),
+            });
+            endpoint.requires::<Billing>();
+        })
+        .consumer(TickHandler)
+        .requires::<AuditLog>()
+        .from(Transport::in_memory())
+        .build()
+        .await;
+    let Err(err) = err else {
+        panic!("missing services should fail build");
+    };
+    let message = err.to_string();
+    assert!(message.contains("missing required services"), "{message}");
+    assert!(message.contains("Billing"), "{message}");
+    assert!(message.contains("AuditLog"), "{message}");
+    assert!(!message.contains("Greeter"), "{message}");
+}

@@ -131,6 +131,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     lifecycle_delivery: Arc<tokio::sync::Mutex<()>>,
     app_services: Arc<crate::application::runtime::service_map::ServiceMap>,
     inbox: Arc<crate::application::runtime::receive::InboxSources>,
+    poison: Arc<dyn crate::ports::outbound::runtime::poison_store::PoisonRecordStore>,
 }
 
 impl<J, R, O, A, W, Cn, I, L> StoreRuntime<J, R, O, A, W, Cn, I, L>
@@ -186,7 +187,16 @@ where
             lifecycle_delivery: Arc::new(tokio::sync::Mutex::new(())),
             app_services: Arc::new(crate::application::runtime::service_map::ServiceMap::new()),
             inbox: Arc::new(crate::application::runtime::receive::InboxSources::default()),
+            poison: Arc::new(crate::infrastructure::runtime::in_memory_poison_store::InMemoryPoisonStore::new()),
         }
+    }
+
+    pub fn with_poison_store(
+        mut self,
+        poison: Arc<dyn crate::ports::outbound::runtime::poison_store::PoisonRecordStore>,
+    ) -> Self {
+        self.poison = poison;
+        self
     }
 
     pub fn set_app_services(
@@ -208,6 +218,8 @@ where
         use crate::application::runtime::receive::{PreparedSource, validate_source};
 
         self.inbox.install_credentials(credentials).await;
+        #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+        let mut http_paths = std::collections::HashSet::new();
         for endpoint in endpoints {
             if endpoint.consumers.is_empty() {
                 return Err(StasisError::PortFailure(format!(
@@ -232,6 +244,16 @@ where
                 PreparedSource::Memory(source) => self.inbox.push_memory(source).await,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
                 PreparedSource::Rabbit(spec) => self.inbox.push_rabbit(spec).await,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+                PreparedSource::Http(spec) => {
+                    if !http_paths.insert(spec.path.clone()) {
+                        return Err(StasisError::PortFailure(format!(
+                            "http receive path '{}' is already registered",
+                            spec.path
+                        )));
+                    }
+                    self.inbox.push_http(spec).await;
+                }
             }
         }
         Ok(())
@@ -239,24 +261,77 @@ where
 
     pub async fn pump_inbox(&self) -> Result<usize> {
         let runtime = self.clone();
+        let recorder = self.clone();
         self.inbox
-            .pump_memory(move |meta, queue, key, envelope| {
-                let runtime = runtime.clone();
-                let meta = meta.clone();
-                let queue = queue.to_string();
-                let key = key.to_string();
-                let envelope = envelope.to_string();
-                Box::pin(async move {
-                    runtime
-                        .admit_received(
-                            crate::domain::runtime::inbound_trigger::InboundProtocol::InMemory,
-                            &meta,
-                            &queue,
-                            &key,
-                            &envelope,
-                        )
-                        .await
-                })
+            .pump_memory(
+                move |meta, queue, key, envelope| {
+                    let runtime = runtime.clone();
+                    let meta = meta.clone();
+                    let queue = queue.to_string();
+                    let key = key.to_string();
+                    let envelope = envelope.to_string();
+                    Box::pin(async move {
+                        runtime
+                            .admit_received(
+                                crate::domain::runtime::inbound_trigger::InboundProtocol::InMemory,
+                                &meta,
+                                &queue,
+                                &key,
+                                &envelope,
+                            )
+                            .await
+                    })
+                },
+                move |rejected| {
+                    let recorder = recorder.clone();
+                    Box::pin(async move {
+                        let _ = recorder
+                            .record_poison_rejection(
+                                "in_memory",
+                                &rejected.queue,
+                                rejected.reason,
+                                rejected.idempotency_key,
+                                None,
+                                &rejected.body,
+                            )
+                            .await;
+                        Ok(())
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn list_poison_records(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::runtime::poison::PoisonRecord>> {
+        self.poison.list_recent(limit.min(200).max(1)).await
+    }
+
+    pub async fn record_poison_rejection(
+        &self,
+        source: &str,
+        endpoint: &str,
+        reason: &str,
+        idempotency_key: Option<String>,
+        message_id: Option<String>,
+        body: &[u8],
+    ) -> Result<()> {
+        use crate::domain::runtime::poison::{PoisonRecord, body_fingerprint};
+        let (body_sha256, body_preview) = body_fingerprint(body);
+        let id = self.id_generator.try_next_id("poison")?;
+        self.poison
+            .insert(PoisonRecord {
+                id,
+                source: source.to_string(),
+                endpoint: endpoint.to_string(),
+                reason: reason.to_string(),
+                idempotency_key,
+                message_id,
+                body_sha256,
+                body_preview,
+                recorded_at: self.clock.now(),
             })
             .await
     }

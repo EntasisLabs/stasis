@@ -70,6 +70,7 @@ native = [
 	"env-fs",
 	"locus-sdk/genai-provider",
 	"locus-sdk/http-providers",
+	"transport-http",
 ]
 dashboard = [
 	"dep:axum",
@@ -135,6 +136,9 @@ otel = [
 	"dep:opentelemetry-otlp",
 ]
 transport-rabbitmq = ["dep:lapin"]
+# Native HTTP receive listener. Mount the router, or let serve_inbox bind it.
+# Not part of the wasm32 profile.
+transport-http = ["dep:axum"]
 transport-kafka = ["dep:rskafka"]
 transport-kafka-wasm = []
 # Registers prompt, tool-loop, agent, memory, and workflow handlers on

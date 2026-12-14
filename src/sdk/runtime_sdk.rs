@@ -32,6 +32,15 @@ pub struct RuntimeStatsSnapshot {
     pub recurring_definitions: usize,
 }
 
+async fn finish_receive(
+    task: tokio::task::JoinHandle<Result<()>>,
+    label: &str,
+) -> Result<()> {
+    task.await.map_err(|err| {
+        crate::domain::errors::StasisError::PortFailure(format!("{label} receive task: {err}"))
+    })?
+}
+
 /// Backend-agnostic facade for runtime queue, outbox, and recurring operations.
 #[derive(Clone)]
 pub struct RuntimeSdk {
@@ -309,19 +318,69 @@ impl RuntimeSdk {
         }
     }
 
-    /// Runs RabbitMQ receive loops until `stop` is signaled.
+    /// Runs RabbitMQ and HTTP receive loops until `stop` is signaled.
     ///
-    /// Reconnects with backoff from 250ms to 8s. In-memory sources stay on [`Self::pump_inbox`].
+    /// RabbitMQ reconnects with backoff from 250ms to 8s. HTTP listeners are the
+    /// endpoints that set `listen`. Mount [`Self::http_router`] when the host
+    /// already has a server. In-memory sources stay on [`Self::pump_inbox`].
     pub async fn serve_inbox(&self, stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
         #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
-        {
-            return crate::infrastructure::runtime::rabbitmq_receive::serve(&self.runtime, stop)
-                .await;
-        }
+        let rabbit = {
+            let runtime = self.runtime.clone();
+            let stop = stop.clone();
+            Some(tokio::spawn(async move {
+                crate::infrastructure::runtime::rabbitmq_receive::serve(&runtime, stop).await
+            }))
+        };
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq")))]
-        {
-            let _ = stop;
-            Ok(())
+        let rabbit: Option<tokio::task::JoinHandle<Result<()>>> = None;
+
+        #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+        let http = {
+            let runtime = self.runtime.clone();
+            let stop = stop.clone();
+            Some(tokio::spawn(async move {
+                crate::infrastructure::runtime::http_receive::serve(&runtime, stop).await
+            }))
+        };
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "transport-http")))]
+        let http: Option<tokio::task::JoinHandle<Result<()>>> = None;
+
+        match (rabbit, http) {
+            (Some(rabbit), Some(http)) => {
+                tokio::try_join!(
+                    finish_receive(rabbit, "rabbit"),
+                    finish_receive(http, "http")
+                )?;
+            }
+            (Some(rabbit), None) => finish_receive(rabbit, "rabbit").await?,
+            (None, Some(http)) => finish_receive(http, "http").await?,
+            (None, None) => {
+                let _ = stop;
+            }
+        }
+        Ok(())
+    }
+
+    /// Router for every HTTP receive endpoint. Mount this on a host server.
+    ///
+    /// Endpoints with `listen` are also bound by [`Self::serve_inbox`].
+    #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+    pub async fn http_router(&self) -> Result<axum::Router> {
+        crate::infrastructure::runtime::http_receive::router(&self.runtime).await
+    }
+
+    /// Newest poison records, oldest dropped past the retention cap.
+    pub async fn list_poison_records(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::runtime::poison::PoisonRecord>> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.list_poison_records(limit).await,
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.list_poison_records(limit).await,
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.list_poison_records(limit).await,
         }
     }
 

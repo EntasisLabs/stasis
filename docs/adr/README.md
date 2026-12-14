@@ -5,7 +5,7 @@
 - Document Type: Architecture Standard
 - Audience: Engineer, Security, Architect
 - Stability: Stable
-- Last Verified: 2026-12-13
+- Last Verified: 2026-12-14
 - Verified Against:
   - docs/adr/README.md
   - docs/adr/ADR-0007-agent-platform-runtime-contracts.md
@@ -15,6 +15,7 @@
   - docs/adr/ADR-0011-typed-job-framework.md
   - docs/adr/ADR-0012-inbound-job-triggers.md
   - docs/adr/ADR-0013-receive-endpoints.md
+  - docs/adr/ADR-0014-http-receive-and-poison.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -44,6 +45,7 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
+| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-14 |
 
 ## Decision Dependency Diagram
 
@@ -75,7 +77,18 @@ flowchart TD
   A7 --> A12
   A11 --> A12
   A12 --> A13[ADR-0013 Receive Endpoints]
+  A13 --> A14[ADR-0014 HTTP Receive and Poison]
 ```
+
+## ADR-0014 HTTP Receive, Poison Records, and Service Checks
+
+- Status: Accepted
+- Context: HTTP receive was a reserved source. Poison lived only at the broker. A missing service failed the job at runtime.
+- Decision: `http_router` is the HTTP receiver. `serve_inbox` binds it when `listen` is set. `202` follows the inbox commit. Poison rows are durable, capped, and listed from the SDK and `GET /inspect/poison`. `requires::<T>()` fails `build` with every missing service.
+- Consequences:
+  - Positive: a webhook is durable before the client is told it was accepted, and poison is visible without the broker.
+  - Tradeoff: the HTTP idempotency key is the header. `401`/`400`/`413` are poison. `429` and `503` are not. Kafka stays reserved.
+- Full ADR: [ADR-0014-http-receive-and-poison.md](ADR-0014-http-receive-and-poison.md)
 
 ## ADR-0013 Receive Endpoints and a Durable Inbox
 
@@ -84,7 +97,7 @@ flowchart TD
 - Decision: `admit_inbound` commits the receipt and the job in one store transaction. Consumers are registered on `StasisRuntimeBuilder` with `receive_endpoint` or `consumer().from(...)`. `ctx.service::<T>()` reads the builder's type map. In-memory and RabbitMQ listeners ack only after that commit.
 - Consequences:
   - Positive: a crash or a concurrent delivery cannot lose the job or insert it twice. Registration matches the MassTransit shape closely enough to extend later.
-  - Tradeoff: a source admits one message type. HTTP and Kafka listeners are named and refused at build.
+  - Tradeoff: a source admits one message type. Kafka stays reserved. HTTP receive is ADR-0014.
 - Full ADR: [ADR-0013-receive-endpoints.md](ADR-0013-receive-endpoints.md)
 
 ## ADR-0012 Inbound Job Triggers

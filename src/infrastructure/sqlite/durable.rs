@@ -172,7 +172,10 @@ impl DurableSqliteKernel {
             ids.clone(),
             metrics,
             tracing,
-        );
+        )
+        .with_poison_store(Arc::new(
+            crate::infrastructure::sqlite::poison_store::SqlPoisonStore::new(executor.clone()),
+        ));
         for job_type in [DEFAULT_JOB_TYPE, GRAPHEME_JOB_TYPE] {
             runtime.register_handler(CheckpointHandler {
                 job_type,

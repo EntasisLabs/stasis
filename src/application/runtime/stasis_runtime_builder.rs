@@ -207,6 +207,7 @@ macro_rules! define_enable_flag_setter {
 pub struct ConsumerAttach<T> {
     builder: StasisRuntimeBuilder,
     consumer: crate::application::runtime::receive::RegisteredConsumer,
+    needs: Vec<crate::application::runtime::receive::ServiceNeed>,
     _ty: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -214,6 +215,15 @@ impl<T> ConsumerAttach<T>
 where
     T: crate::domain::runtime::typed_contract::StasisJob,
 {
+    pub fn requires<S: Send + Sync + 'static>(mut self) -> Self {
+        self.needs
+            .push(crate::application::runtime::receive::ServiceNeed {
+                type_name: std::any::type_name::<S>(),
+                type_id: std::any::TypeId::of::<S>(),
+            });
+        self
+    }
+
     pub fn from(
         self,
         bind: impl Into<crate::application::runtime::receive::ReceiveBind>,
@@ -221,6 +231,7 @@ where
         let queue = T::declaration().queue;
         let mut endpoint = crate::application::runtime::receive::EndpointBuilder::new(queue);
         endpoint.push_registered(self.consumer);
+        endpoint.extend_needs(self.needs);
         endpoint.from(bind);
         self.builder
             .receive_endpoints
@@ -343,6 +354,7 @@ impl StasisRuntimeBuilder {
         ConsumerAttach {
             builder: self,
             consumer: handler.into_registered(),
+            needs: Vec::new(),
             _ty: std::marker::PhantomData,
         }
     }
@@ -1217,6 +1229,20 @@ async fn install_receive_endpoints(
     credentials: crate::application::runtime::receive::CredentialStore,
     endpoints: Vec<crate::application::runtime::receive::EndpointDraft>,
 ) -> crate::domain::errors::Result<()> {
+    let mut missing: Vec<&str> = endpoints
+        .iter()
+        .flat_map(|endpoint| endpoint.needs.iter())
+        .filter(|need| !services.contains_id(need.type_id))
+        .map(|need| need.type_name)
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if !missing.is_empty() {
+        return Err(crate::domain::errors::StasisError::PortFailure(format!(
+            "missing required services: {}",
+            missing.join(", ")
+        )));
+    }
     let services = std::sync::Arc::new(services);
     match runtime {
         RuntimeComposition::InMemory(runtime) => {

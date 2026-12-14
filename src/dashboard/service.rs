@@ -610,6 +610,14 @@ pub trait DashboardQueryService: Send + Sync {
     ) -> Result<Option<WorkflowSavedRevisionSummary>>;
     async fn workflow_lsp_diagnostics(&self, source: &str) -> Result<WorkflowDiagnosticsResult>;
     async fn inspect(&self, entity: InspectEntity) -> Result<InspectorView>;
+
+    async fn list_poison_records(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::runtime::poison::PoisonRecord>> {
+        let _ = limit;
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Clone)]
@@ -1443,6 +1451,13 @@ impl DashboardQueryService for RuntimeDashboardQueryService {
         };
 
         Ok(inspector)
+    }
+
+    async fn list_poison_records(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::domain::runtime::poison::PoisonRecord>> {
+        with_runtime!(self, |rt| rt.list_poison_records(limit).await)
     }
 }
 

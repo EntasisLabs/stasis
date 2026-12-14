@@ -16,7 +16,7 @@
 
 ## Status
 
-Accepted. [ADR-0013](ADR-0013-receive-endpoints.md) supersedes non-goal 1 for the in-memory source and the RabbitMQ listener, and supersedes the two-step receipt-then-job admit. The canonical document and the idempotency key are unchanged.
+Accepted. [ADR-0013](ADR-0013-receive-endpoints.md) supersedes non-goal 1 for the in-memory source and the RabbitMQ listener, and supersedes the two-step receipt-then-job admit. [ADR-0014](ADR-0014-http-receive-and-poison.md) supersedes non-goal 1 for the HTTP listener. The canonical document and the idempotency key are unchanged.
 
 ## Date
 

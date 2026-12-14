@@ -104,11 +104,14 @@ impl
             SurrealDurableWaitStore::new(db.clone()),
             SurrealJobContinuationStore::new(db.clone()),
             SurrealInboundTriggerStore::new(db.clone()),
-            SurrealResourceLeaseStore::new(db),
+            SurrealResourceLeaseStore::new(db.clone()),
             clock,
             id_generator,
             metrics,
             tracing,
         )
+        .with_poison_store(Arc::new(
+            crate::infrastructure::runtime::surreal_poison_store::SurrealPoisonStore::new(db),
+        ))
     }
 }

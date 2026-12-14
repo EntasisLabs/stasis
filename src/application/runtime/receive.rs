@@ -2,8 +2,8 @@
 //!
 //! A consumer is registered while the runtime is built, and the endpoint names
 //! the queue a listener admits onto. In-memory sources are for tests and
-//! embedded hosts. RabbitMQ is started separately. HTTP and Kafka stay as
-//! named seams until a listener lands.
+//! embedded hosts. RabbitMQ and HTTP are started from `serve_inbox`. Kafka
+//! stays a named seam.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::application::runtime::ingress::{self, Poison, Settlement};
+use crate::application::runtime::ingress::{self, Settlement};
 use crate::application::runtime::job_context::{JobContext, JobResult};
 use crate::application::runtime::service_map::ServiceMap;
 use crate::application::runtime::typed_job::{JobConsumer, TypedJobHandler};
@@ -30,6 +30,19 @@ pub type AdmitFuture = Pin<
 #[cfg(target_arch = "wasm32")]
 pub type AdmitFuture =
     Pin<Box<dyn Future<Output = Result<crate::domain::runtime::inbound_trigger::InboundAccept>>>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub type NotifyFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+pub type NotifyFuture = Pin<Box<dyn Future<Output = Result<()>>>>;
+
+#[derive(Clone, Debug)]
+pub struct RejectedDelivery {
+    pub queue: String,
+    pub reason: &'static str,
+    pub idempotency_key: Option<String>,
+    pub body: Vec<u8>,
+}
 
 /// Declaration data copied onto each admitted job. The endpoint queue wins over
 /// [`StasisJob::declaration`]'s queue.
@@ -56,6 +69,42 @@ pub struct RabbitSpec {
     pub namespace: String,
     pub prefetch: u16,
     pub meta: ConsumerMeta,
+}
+
+/// One HTTP receive endpoint. `listen` is set only when `serve_inbox` should bind it.
+/// The mounted router includes every HTTP endpoint, including those without a listen address.
+#[derive(Clone)]
+pub struct HttpSpec {
+    pub listen: Option<String>,
+    pub path: String,
+    pub queue: String,
+    pub credential_ref: Option<String>,
+    pub api_key_header: String,
+    pub rate_per_minute: Option<u32>,
+    pub rate_burst: Option<u32>,
+    pub meta: ConsumerMeta,
+    pub bound: tokio::sync::watch::Sender<Option<std::net::SocketAddr>>,
+}
+
+impl std::fmt::Debug for HttpSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpSpec")
+            .field("listen", &self.listen)
+            .field("path", &self.path)
+            .field("queue", &self.queue)
+            .field("credential_ref", &self.credential_ref)
+            .field("api_key_header", &self.api_key_header)
+            .field("rate_per_minute", &self.rate_per_minute)
+            .field("rate_burst", &self.rate_burst)
+            .finish()
+    }
+}
+
+/// A service an endpoint needs before `build` returns.
+#[derive(Clone, Copy)]
+pub struct ServiceNeed {
+    pub type_name: &'static str,
+    pub type_id: std::any::TypeId,
 }
 
 pub(crate) struct MemoryDelivery {
@@ -103,6 +152,7 @@ pub struct InboxSources {
     credentials: tokio::sync::Mutex<CredentialStore>,
     memory: tokio::sync::Mutex<Vec<MemorySource>>,
     rabbit: tokio::sync::Mutex<Vec<RabbitSpec>>,
+    http: tokio::sync::Mutex<Vec<HttpSpec>>,
 }
 
 impl InboxSources {
@@ -118,6 +168,10 @@ impl InboxSources {
         self.rabbit.lock().await.push(spec);
     }
 
+    pub async fn push_http(&self, spec: HttpSpec) {
+        self.http.lock().await.push(spec);
+    }
+
     pub async fn rabbit_specs(&self) -> Vec<RabbitSpec> {
         self.rabbit.lock().await.clone()
     }
@@ -126,9 +180,14 @@ impl InboxSources {
         self.credentials.lock().await.clone()
     }
 
+    pub async fn http_specs(&self) -> Vec<HttpSpec> {
+        self.http.lock().await.clone()
+    }
+
     pub async fn pump_memory(
         &self,
         mut admit: impl FnMut(&ConsumerMeta, &str, &str, &str) -> AdmitFuture,
+        mut on_reject: impl FnMut(RejectedDelivery) -> NotifyFuture,
     ) -> Result<usize> {
         let mut sources = self.memory.lock().await;
         let mut settled = 0;
@@ -139,7 +198,11 @@ impl InboxSources {
                     Err(mpsc::error::TryRecvError::Empty) => break,
                     Err(mpsc::error::TryRecvError::Disconnected) => break,
                 };
-                let settlement = settle_memory(&source.meta, &source.queue, &delivery, &mut admit).await;
+                let (settlement, rejected) =
+                    settle_memory(&source.meta, &source.queue, &delivery, &mut admit).await;
+                if let Some(rejected) = rejected {
+                    on_reject(rejected).await?;
+                }
                 let _ = delivery.settle.send(settlement);
                 settled += 1;
             }
@@ -153,17 +216,29 @@ async fn settle_memory(
     queue: &str,
     delivery: &MemoryDelivery,
     admit: &mut impl FnMut(&ConsumerMeta, &str, &str, &str) -> AdmitFuture,
-) -> Settlement {
+) -> (Settlement, Option<RejectedDelivery>) {
+    let reject = |reason| {
+        (
+            Settlement::Reject,
+            Some(RejectedDelivery {
+                queue: queue.to_string(),
+                reason,
+                idempotency_key: Some(delivery.idempotency_key.clone())
+                    .filter(|key| !key.trim().is_empty()),
+                body: delivery.body.clone(),
+            }),
+        )
+    };
     if delivery.idempotency_key.trim().is_empty() {
-        return Settlement::Reject;
+        return reject("idempotency_key");
     }
     let envelope = match ingress::typed_envelope(meta.version, &delivery.body) {
         Ok(envelope) => envelope,
-        Err(Poison::MessageId | Poison::Json | Poison::BodyLimit) => return Settlement::Reject,
+        Err(poison) => return reject(ingress::poison_reason(poison)),
     };
     match admit(meta, queue, &delivery.idempotency_key, &envelope).await {
-        Ok(_) => Settlement::Ack,
-        Err(_) => Settlement::Release,
+        Ok(_) => (Settlement::Ack, None),
+        Err(_) => (Settlement::Release, None),
     }
 }
 
@@ -241,6 +316,52 @@ impl RabbitBind {
     }
 }
 
+pub struct HttpBind {
+    path: String,
+    listen: Option<String>,
+    queue: Option<String>,
+    credential_ref: Option<String>,
+    api_key_header: String,
+    rate_per_minute: Option<u32>,
+    rate_burst: Option<u32>,
+    bound: tokio::sync::watch::Sender<Option<std::net::SocketAddr>>,
+}
+
+impl HttpBind {
+    pub fn listen(mut self, address: impl Into<String>) -> Self {
+        self.listen = Some(address.into());
+        self
+    }
+
+    pub fn queue(mut self, queue: impl Into<String>) -> Self {
+        self.queue = Some(queue.into());
+        self
+    }
+
+    /// Name of a credential whose value is the API key. The key is not stored on the endpoint.
+    pub fn credential_ref(mut self, name: impl Into<String>) -> Self {
+        self.credential_ref = Some(name.into());
+        self
+    }
+
+    pub fn api_key_header(mut self, header: impl Into<String>) -> Self {
+        self.api_key_header = header.into();
+        self
+    }
+
+    /// Optional token bucket. `per_minute` and `burst` must both be at least 1.
+    pub fn rate_limit(mut self, per_minute: u32, burst: u32) -> Self {
+        self.rate_per_minute = Some(per_minute);
+        self.rate_burst = Some(burst);
+        self
+    }
+
+    /// Filled after `serve_inbox` binds `listen`, including when the port is `0`.
+    pub fn bound_addr(&self) -> tokio::sync::watch::Receiver<Option<std::net::SocketAddr>> {
+        self.bound.subscribe()
+    }
+}
+
 pub struct ReceiveBind {
     pub(crate) queue: Option<String>,
     pub(crate) source: SourceSpec,
@@ -249,6 +370,7 @@ pub struct ReceiveBind {
 pub(crate) enum SourceSpec {
     Memory(mpsc::Receiver<MemoryDelivery>),
     Rabbit(RabbitBind),
+    Http(HttpBind),
     Reserved { protocol: &'static str, target: String },
     Invalid(&'static str),
 }
@@ -275,14 +397,21 @@ impl Transport {
         }
     }
 
-    /// Seam for a later HTTP listener. Building a runtime with this source fails.
-    pub fn http(target: impl Into<String>) -> ReceiveBind {
-        ReceiveBind {
+    /// HTTP receive path. Mount [`crate::sdk::runtime_sdk::RuntimeSdk::http_router`]
+    /// or pass [`HttpBind::listen`] so `serve_inbox` binds it.
+    ///
+    /// `path` is the request path, such as `/orders`.
+    pub fn http(path: impl Into<String>) -> HttpBind {
+        let (bound, _) = tokio::sync::watch::channel(None);
+        HttpBind {
+            path: path.into(),
+            listen: None,
             queue: None,
-            source: SourceSpec::Reserved {
-                protocol: "http",
-                target: target.into(),
-            },
+            credential_ref: None,
+            api_key_header: "x-api-key".into(),
+            rate_per_minute: None,
+            rate_burst: None,
+            bound,
         }
     }
 
@@ -311,6 +440,15 @@ impl From<MemoryBind> for ReceiveBind {
     }
 }
 
+impl From<HttpBind> for ReceiveBind {
+    fn from(bind: HttpBind) -> Self {
+        Self {
+            queue: bind.queue.clone(),
+            source: SourceSpec::Http(bind),
+        }
+    }
+}
+
 impl From<RabbitBind> for ReceiveBind {
     fn from(bind: RabbitBind) -> Self {
         Self {
@@ -324,12 +462,14 @@ pub struct EndpointDraft {
     pub queue: String,
     pub(crate) source: Option<SourceSpec>,
     pub consumers: Vec<RegisteredConsumer>,
+    pub needs: Vec<ServiceNeed>,
 }
 
 pub struct EndpointBuilder {
     queue: String,
     source: Option<SourceSpec>,
     consumers: Vec<RegisteredConsumer>,
+    needs: Vec<ServiceNeed>,
 }
 
 impl EndpointBuilder {
@@ -338,7 +478,17 @@ impl EndpointBuilder {
             queue: queue.into(),
             source: None,
             consumers: Vec::new(),
+            needs: Vec::new(),
         }
+    }
+
+    /// Names a service that must already be on the builder when `build` runs.
+    pub fn requires<T: Send + Sync + 'static>(&mut self) -> &mut Self {
+        self.needs.push(ServiceNeed {
+            type_name: std::any::type_name::<T>(),
+            type_id: std::any::TypeId::of::<T>(),
+        });
+        self
     }
 
     pub fn from(&mut self, bind: impl Into<ReceiveBind>) -> &mut Self {
@@ -374,11 +524,16 @@ impl EndpointBuilder {
         self.consumers.push(consumer);
     }
 
+    pub(crate) fn extend_needs(&mut self, needs: Vec<ServiceNeed>) {
+        self.needs.extend(needs);
+    }
+
     pub fn finish(self) -> EndpointDraft {
         EndpointDraft {
             queue: self.queue,
             source: self.source,
             consumers: self.consumers,
+            needs: self.needs,
         }
     }
 }
@@ -499,6 +654,55 @@ pub(crate) fn validate_source(
                 }))
             }
         }
+        SourceSpec::Http(bind) => validate_http(queue, bind, meta),
+    }
+}
+
+fn validate_http(queue: &str, bind: HttpBind, meta: &ConsumerMeta) -> Result<PreparedSource> {
+    let path = bind.path.trim();
+    if !path.starts_with('/') || path.contains(' ') || path.contains('?') {
+        return Err(StasisError::PortFailure(
+            "http receive path must start with '/' and contain no spaces or query".into(),
+        ));
+    }
+    let header = bind.api_key_header.trim();
+    if header.is_empty()
+        || !header
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return Err(StasisError::PortFailure(
+            "http api key header must be an ascii token".into(),
+        ));
+    }
+    if bind.rate_per_minute.is_some() != bind.rate_burst.is_some()
+        || bind.rate_per_minute.is_some_and(|value| value == 0)
+        || bind.rate_burst.is_some_and(|value| value == 0)
+    {
+        return Err(StasisError::PortFailure(
+            "http rate limit needs per-minute and burst values of at least 1".into(),
+        ));
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "transport-http")))]
+    {
+        let _ = (queue, bind, meta);
+        return Err(StasisError::PortFailure(
+            "http receive requires the transport-http feature and a native target".into(),
+        ));
+    }
+    #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+    {
+        Ok(PreparedSource::Http(HttpSpec {
+            listen: bind.listen,
+            path: path.to_string(),
+            queue: queue.to_string(),
+            credential_ref: bind.credential_ref,
+            api_key_header: bind.api_key_header.trim().to_ascii_lowercase(),
+            rate_per_minute: bind.rate_per_minute,
+            rate_burst: bind.rate_burst,
+            meta: meta.clone(),
+            bound: bind.bound,
+        }))
     }
 }
 
@@ -524,6 +728,8 @@ pub enum PreparedSource {
     Memory(MemorySource),
     #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
     Rabbit(RabbitSpec),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+    Http(HttpSpec),
 }
 
 pub fn protocol_for(prepared: &PreparedSource) -> InboundProtocol {
@@ -531,5 +737,7 @@ pub fn protocol_for(prepared: &PreparedSource) -> InboundProtocol {
         PreparedSource::Memory(_) => InboundProtocol::InMemory,
         #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
         PreparedSource::Rabbit(_) => InboundProtocol::RabbitMq,
+        #[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+        PreparedSource::Http(_) => InboundProtocol::HttpWebhook,
     }
 }
