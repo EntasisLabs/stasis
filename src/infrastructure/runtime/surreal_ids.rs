@@ -1,5 +1,9 @@
 //! Persisted SurrealDB id counter. A fresh runtime on the same datastore must
 //! not start again at `job-1`.
+//!
+//! Ids are reserved in a batch. The compare-and-set runs while this client
+//! holds its allocation lock, so that query is not in flight beside another
+//! task's job transaction on the same connection.
 use std::sync::Arc;
 
 use surrealdb::Surreal;
@@ -9,14 +13,24 @@ use crate::domain::errors::{Result, StasisError};
 use crate::infrastructure::runtime::id_suffix::trailing_counter;
 use crate::ports::outbound::runtime::id_generator::{AllocFuture, IdGenerator};
 
-#[derive(Clone)]
+const BATCH: i64 = 64;
+
+struct Reservation {
+    next: i64,
+    end: i64,
+}
+
 pub struct SurrealIds {
     db: Surreal<Any>,
+    reserved: tokio::sync::Mutex<Option<Reservation>>,
 }
 
 impl SurrealIds {
     pub fn new(db: Surreal<Any>) -> Self {
-        Self { db }
+        Self {
+            db,
+            reserved: tokio::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -33,19 +47,39 @@ impl IdGenerator for SurrealIds {
     }
 
     fn allocate<'a>(&'a self, prefix: &'a str) -> AllocFuture<'a> {
-        let db = self.db.clone();
         let prefix = prefix.to_string();
-        Box::pin(async move { allocate(&db, &prefix).await })
+        Box::pin(async move {
+            let mut reserved = self.reserved.lock().await;
+            let slot = match reserved.as_ref() {
+                Some(slot) if slot.next <= slot.end => slot.next,
+                _ => {
+                    let slot = reserve(&self.db).await?;
+                    let issued = slot.next;
+                    *reserved = Some(Reservation {
+                        next: issued.saturating_add(1),
+                        end: slot.end,
+                    });
+                    return Ok(format!("{prefix}-{issued}"));
+                }
+            };
+            reserved.as_mut().expect("reservation").next = slot.saturating_add(1);
+            Ok(format!("{prefix}-{slot}"))
+        })
     }
 }
 
-async fn allocate(db: &Surreal<Any>, prefix: &str) -> Result<String> {
-    let floor = id_floor(db).await;
+async fn reserve(db: &Surreal<Any>) -> Result<Reservation> {
     for _ in 0..32 {
         let current = read_next(db).await?;
-        let issued = current.unwrap_or(0).max(floor).saturating_add(1);
-        if claim(db, current, issued).await? {
-            return Ok(format!("{prefix}-{issued}"));
+        let floor = if current.is_none() {
+            id_floor(db).await
+        } else {
+            0
+        };
+        let start = current.unwrap_or(0).max(floor).saturating_add(1);
+        let end = start.saturating_add(BATCH - 1);
+        if claim(db, current, end).await? {
+            return Ok(Reservation { next: start, end });
         }
     }
     Err(StasisError::PortFailure(
@@ -101,20 +135,14 @@ async fn claim(db: &Surreal<Any>, current: Option<i64>, issued: i64) -> Result<b
                 })?;
             match response.check() {
                 Ok(_) => Ok(true),
-                Err(err) => {
-                    let text = err.to_string().to_ascii_lowercase();
-                    if text.contains("already") || text.contains("exist") {
-                        Ok(false)
-                    } else {
-                        Err(StasisError::PortFailure(format!(
-                            "surreal id sequence create: {err}"
-                        )))
-                    }
-                }
+                Err(err) if lost_claim(&err) => Ok(false),
+                Err(err) => Err(StasisError::PortFailure(format!(
+                    "surreal id sequence create: {err}"
+                ))),
             }
         }
         Some(current) => {
-            let mut response = db
+            let response = db
                 .query(
                     "UPDATE type::record('stasis_id_alloc', 'sequence') SET next = $next WHERE next = $current RETURN AFTER",
                 )
@@ -123,17 +151,27 @@ async fn claim(db: &Surreal<Any>, current: Option<i64>, issued: i64) -> Result<b
                 .await
                 .map_err(|err| {
                     StasisError::PortFailure(format!("surreal id sequence update: {err}"))
-                })?
-                .check()
-                .map_err(|err| {
-                    StasisError::PortFailure(format!("surreal id sequence update: {err}"))
                 })?;
+            let mut response = match response.check() {
+                Ok(response) => response,
+                Err(err) if lost_claim(&err) => return Ok(false),
+                Err(err) => {
+                    return Err(StasisError::PortFailure(format!(
+                        "surreal id sequence update: {err}"
+                    )));
+                }
+            };
             let updated = response.take::<Vec<SequenceRow>>(0).map_err(|err| {
                 StasisError::PortFailure(format!("surreal id sequence decode: {err}"))
             })?;
             Ok(!updated.is_empty())
         }
     }
+}
+
+fn lost_claim(err: &impl std::fmt::Display) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("already") || text.contains("exist") || text.contains("failed transaction")
 }
 
 #[derive(Debug, serde::Deserialize, surrealdb_types::SurrealValue)]
