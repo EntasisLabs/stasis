@@ -335,6 +335,10 @@ Bootstrap via `SurrealIdentityMemoryStore::ensure_schema()`.
 2. Move terminal jobs older than retention threshold to archive tables.
 3. Preserve outbox and attempt records according to compliance retention windows.
 
+## Step results
+
+The live job store is schemaless. `job_step` holds one successful `ctx.step` result (`job_id`, `generation`, `name`, `result_json`, `idempotency_key`). `job_step_scope` holds the generation used in the provider key. See [Execution model](./execution-model.md).
+
 ## Open Migration Topics
 
 1. Multi-tenant key strategy: single table with tenant_id vs per-tenant namespace.

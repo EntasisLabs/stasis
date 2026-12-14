@@ -417,6 +417,26 @@ impl RuntimeSdk {
         }
     }
 
+    /// Replay a dead-lettered job and forget its completed steps.
+    ///
+    /// The next run executes those steps again. Their provider keys change.
+    /// [`replay_dead_letter`](Self::replay_dead_letter) keeps the stored results.
+    pub async fn replay_dead_letter_resetting_steps(&self, job_id: &str) -> Result<bool> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => {
+                rt.replay_dead_letter_resetting_steps_now(job_id).await
+            }
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => {
+                rt.replay_dead_letter_resetting_steps_now(job_id).await
+            }
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => {
+                rt.replay_dead_letter_resetting_steps_now(job_id).await
+            }
+        }
+    }
+
     /// Operator abort: mark a non-terminal job dead-lettered.
     pub async fn fail(&self, job_id: &str) -> Result<bool> {
         match &self.runtime {

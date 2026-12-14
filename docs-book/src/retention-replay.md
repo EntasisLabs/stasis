@@ -20,7 +20,7 @@ Document the Stasis retention policy contract and the dead-letter replay interfa
 1. Retention operates on **terminal** records only. Jobs in `Enqueued`, `Leased`, or `Running` state are never pruned.
 2. The job cutoff is `now - terminal_ttl_days`. Receipts and cleanup records use their own cutoffs. A receipt is eligible only when `retained_at` is set and at or before `now - receipt_ttl_days`. A missing `retained_at` is kept.
 3. Job, attempt and outbox prunes are separate store calls. A later failure does not restore rows the earlier call already deleted. Receipt and cleanup pruning is its own call and does not run inside `prune_terminal_records`.
-4. Dead-letter replay resets the job state to `Enqueued` with `attempts = 0`. Prior attempt records are preserved.
+4. Dead-letter replay resets the job state to `Enqueued` with `attempts = 0`. Prior attempt records are preserved. Completed [steps](./execution-model.md) are kept, so a charge taken before the failure is not repeated. `replay_dead_letter_resetting_steps` drops those rows and changes the provider key.
 5. `get_replay_report` is a read-only operation — it does not trigger re-execution.
 
 ---

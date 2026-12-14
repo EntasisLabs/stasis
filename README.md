@@ -261,16 +261,18 @@ Return `Err(JobConsumeError::Retry { after: None, message })` to retry with the 
 
 Jobs that run out of attempts land in the dead-letter state. Send one back with `stasis.replay_dead_letter(&job_id)`.
 
-### Waiting for a signal
+### Execution model
 
-A job can wait for an event without holding a worker. It resumes when the signal arrives or the timeout passes.
+A handler starts again from the top after `wait_for` parks, after a retry, and after a crash recovers the lease. Code before a wait runs on every entry. An enqueue idempotency key dedupes intake. It does not make a charge, an email, or any other call inside the handler safe to repeat.
+
+Put that call in a step. The first successful return is stored under the job id, a generation, and the step name. The next entry returns the stored value and does not run the closure.
 
 ```rust,no_run
 # use std::time::Duration;
 # use serde::{Deserialize, Serialize};
 # use stasis::prelude::*;
 # #[derive(Serialize, Deserialize)]
-# struct ShipOrder { order_id: String }
+# struct ShipOrder { order_id: String, cents: u64 }
 # impl StasisJob for ShipOrder {
 #     const NAME: &'static str = "ship_order";
 #     const VERSION: u32 = 1;
@@ -282,17 +284,28 @@ A job can wait for an event without holding a worker. It resumes when the signal
 #     const NAME: &'static str = "order_approved";
 #     const VERSION: u32 = 1;
 # }
-# async fn ship(_: &str, _: &str) -> JobResult<()> { Ok(()) }
+# async fn charge(order_id: &str, cents: u64, idempotency_key: &str) -> JobResult<String> {
+#     let _ = (order_id, cents, idempotency_key);
+#     Ok("ch_123".into())
+# }
+# async fn ship(_: &str, _: &str, _: &str) -> JobResult<()> { Ok(()) }
 # struct Handler;
 # #[stasis::async_trait]
 # impl JobConsumer<ShipOrder> for Handler {
 async fn consume(&self, job: ShipOrder, ctx: JobContext) -> JobResult<()> {
+    let receipt = ctx
+        .step("charge", |step| {
+            let order_id = job.order_id.clone();
+            let cents = job.cents;
+            async move { charge(&order_id, cents, step.key()).await }
+        })
+        .await?;
     let approval = ctx
         .wait_for::<OrderApproved>()
         .correlated_by(&job.order_id)
         .timeout(Duration::from_secs(24 * 60 * 60))
         .await?;
-    ship(&job.order_id, &approval.approver).await
+    ship(&job.order_id, &approval.approver, &receipt).await
 }
 # }
 ```
@@ -315,7 +328,13 @@ stasis
 # }
 ```
 
-The handler runs again from the top when it resumes, so keep the work before `wait_for` idempotent.
+The step result is its own commit. It is written when the closure returns, not in the same transaction as the later wait, retry, or success. One window remains: the process can die after the provider has accepted the call and before that commit lands. The step then runs again. `step.key()` is the same string on that re-run. Pass it to the provider as the idempotency key. `ctx.step_key("charge").await?` is that string before the closure runs.
+
+A closure that returns an error stores nothing. The job's retry policy applies. There is no separate per-step retry policy. The same step name twice in one attempt is a fatal error. Names are the identity, so reordering steps does not throw away stored results, and editing a closure does not re-run a step that already completed.
+
+Results larger than 256 KiB fail the job and are not stored. Succeeded and canceled jobs drop their step rows. A dead-lettered job keeps them. `replay_dead_letter` keeps them too. `replay_dead_letter_resetting_steps` drops them and changes the provider key. Stasis does not void the earlier charge.
+
+This is not Temporal's event history. Temporal replays the workflow against a log and substitutes recorded activity results in order. Stasis always runs the handler from the top and substitutes by step name. A new name runs. A completed name returns what it stored.
 
 ### Idempotent intake
 

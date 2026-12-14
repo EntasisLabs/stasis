@@ -64,6 +64,9 @@ pub struct FaultPlan {
     pub timeout_secs: i64,
     /// Time moves forward, then the op applies.
     pub latency_secs: i64,
+    /// The charge handler's step closure ran and the result commit did not.
+    /// Only the charge-wait script sets this. The random script leaves it false.
+    pub step_commit_lost: bool,
 }
 
 impl Default for FaultPlan {
@@ -85,6 +88,7 @@ impl Default for FaultPlan {
             clock_extra_secs: 0,
             timeout_secs: 0,
             latency_secs: 0,
+            step_commit_lost: false,
         }
     }
 }
@@ -108,6 +112,7 @@ impl FaultPlan {
             clock_extra_secs: 0,
             timeout_secs: 0,
             latency_secs: 0,
+            step_commit_lost: false,
         }
     }
 

@@ -16,6 +16,7 @@
   - docs/adr/ADR-0012-inbound-job-triggers.md
   - docs/adr/ADR-0013-receive-endpoints.md
   - docs/adr/ADR-0014-http-receive-and-poison.md
+  - docs/adr/ADR-0015-durable-steps.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -46,6 +47,7 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
 | ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-14 |
+| ADR-0015 | Durable Steps | Accepted | 2026-12-14 |
 
 ## Decision Dependency Diagram
 
@@ -78,7 +80,19 @@ flowchart TD
   A11 --> A12
   A12 --> A13[ADR-0013 Receive Endpoints]
   A13 --> A14[ADR-0014 HTTP Receive and Poison]
+  A11 --> A15[ADR-0015 Durable Steps]
+  A1 --> A15
 ```
+
+## ADR-0015 Durable Steps
+
+- Status: Accepted
+- Context: `wait_for` re-runs the handler from the top. An enqueue idempotency key dedupes intake and does not protect a charge before the wait.
+- Decision: `ctx.step(name, closure)` stores the first successful result under job id, generation, and name, and returns it on later entry without running the closure. The result is its own commit. `step.key()` is the stable provider idempotency key for the crash between the external call and that commit. Failed steps store nothing. Dead-letter replay keeps the rows unless `replay_dead_letter_resetting_steps` bumps the generation.
+- Consequences:
+  - Positive: a charge inside a step survives a wait, a retry, and a process restart. The provider key closes the remaining crash window.
+  - Tradeoff: completed steps are memoized by name, not by position. A changed closure does not re-run. This is not Temporal's ordered history.
+- Full ADR: [ADR-0015-durable-steps.md](ADR-0015-durable-steps.md)
 
 ## ADR-0014 HTTP Receive, Poison Records, and Service Checks
 

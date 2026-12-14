@@ -557,6 +557,7 @@ where
         let Some(job) = self.job_store.cancel_execution(job_id).await? else {
             return Ok(false);
         };
+        self.job_store.delete_steps(job_id).await?;
         runtime_job_dx::request_cancel(&self.in_flight, job_id, job.execution_epoch);
         self.replay_lifecycle().await?;
         Ok(true)
@@ -829,6 +830,11 @@ where
         self.replay_dead_letter(job_id, self.clock.now()).await
     }
 
+    pub async fn replay_dead_letter_resetting_steps_now(&self, job_id: &str) -> Result<bool> {
+        self.replay_dead_letter_resetting_steps(job_id, self.clock.now())
+            .await
+    }
+
     pub async fn publish_pending_events_now(&self, limit: usize) -> Result<usize> {
         self.publish_pending_events(limit, self.clock.now()).await
     }
@@ -1034,6 +1040,8 @@ where
         );
         let observation =
             serde_json::to_string(&outcome).map_err(|e| StasisError::PortFailure(e.to_string()))?;
+        let drop_steps = matches!(outcome, JobExecutionOutcome::Success { .. });
+        let step_job_id = job.id.clone();
         let committed = self.job_store.commit_execution(&job, outcome).await;
         if !matches!(
             &committed,
@@ -1044,6 +1052,9 @@ where
         }
         let committed = committed?;
         if committed == CommitResult::Committed {
+            if drop_steps {
+                self.job_store.delete_steps(&step_job_id).await?;
+            }
             self.metrics.incr_counter(counter, 1);
             self.replay_lifecycle().await?;
         }
@@ -1056,25 +1067,21 @@ where
     }
 
     pub async fn replay_dead_letter(&self, job_id: &str, now: DateTime<Utc>) -> Result<bool> {
-        let Some(mut job) = self.job_store.get(job_id).await? else {
-            return Ok(false);
-        };
+        self.job_store.replay_dead_letter(job_id, now, false).await
+    }
 
-        if job.state != JobState::DeadLetter {
-            return Ok(false);
-        }
-
-        job.state = JobState::Enqueued;
-        job.attempts = 0;
-        job.last_error = None;
-        job.scheduled_at = now;
-        job.lease_owner = None;
-        job.lease_expires_at = None;
-        job.heartbeat_at = None;
-        job.finished_at = None;
-
-        self.job_store.save(job).await?;
-        Ok(true)
+    /// Replay a dead-lettered job and drop its completed steps.
+    ///
+    /// The generation bump and the state change commit together, so a crash
+    /// cannot leave the job runnable against a half-reset step log. The provider
+    /// idempotency key changes with the generation. Stasis does not void the
+    /// earlier provider charge.
+    pub async fn replay_dead_letter_resetting_steps(
+        &self,
+        job_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.job_store.replay_dead_letter(job_id, now, true).await
     }
 
     pub async fn publish_pending_events(&self, limit: usize, now: DateTime<Utc>) -> Result<usize> {

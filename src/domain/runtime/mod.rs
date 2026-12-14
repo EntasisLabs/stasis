@@ -16,6 +16,7 @@ pub mod poison;
 pub mod provenance;
 pub mod recurring;
 pub mod remote_job_envelope;
+pub mod step;
 pub mod resource_lease;
 pub mod thread;
 pub mod typed_contract;

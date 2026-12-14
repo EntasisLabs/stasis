@@ -46,12 +46,12 @@ use stasis::ports::outbound::runtime::id_generator::IdGenerator;
 
 pub use faults::FaultPlan;
 use faults::{Host, SqlFaultControl};
-pub use run::Outcome;
+pub use run::{ChargeReport, Outcome};
 pub use script::SimConfig;
 use sql_fault::FaultySqlExecutor;
 
 use clock::SimClock;
-use run::{run_backend, trace_hash};
+use run::{run_backend, run_charge, trace_hash};
 
 /// Seeds the PR job runs unless `DST_SEED` or `DST_SEEDS` is set.
 pub fn fixed_seeds() -> Vec<u64> {
@@ -134,6 +134,79 @@ fn diverge(seed: u64, config: &SimConfig, which: &str, left: &Outcome, right: &O
     let text = format!("seed {seed} config {config:?} diverged on {which}: {detail}");
     let _ = std::fs::write("dst-failure.txt", &text);
     text
+}
+
+/// One charge, a lost step commit, a retry on the same provider key, a runtime
+/// drop, then a resume. Runs on the caller's store. The fixed-seed test runs it
+/// on memory, SQLite, and the Durable Object executor.
+pub async fn run_charge_seed(seed: u64) -> Result<(), String> {
+    let memory = run_charge_memory(seed).await?;
+    let sqlite = run_charge_sqlite(seed).await?;
+    let executor = run_charge_executor(seed).await?;
+    if memory.trace != sqlite.trace || memory.trace != executor.trace {
+        return Err(format!(
+            "seed {seed} charge script diverged\nmemory: {:?}\nsqlite: {:?}\nexecutor: {:?}",
+            memory.trace, sqlite.trace, executor.trace
+        ));
+    }
+    for (name, report) in [("memory", &memory), ("sqlite", &sqlite), ("executor", &executor)] {
+        if !report.violations.is_empty() {
+            return Err(format!(
+                "seed {seed} {name} left the step spec:\n{}\ntrace:\n{}",
+                report.violations.join("\n"),
+                report.trace.join("\n")
+            ));
+        }
+        if report.charges != 1 || report.runs != 2 || !report.keys_stable || report.receipt != "charged"
+        {
+            return Err(format!(
+                "seed {seed} {name} charge oracle runs={} charges={} stable={} receipt={}",
+                report.runs, report.charges, report.keys_stable, report.receipt
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn run_charge_memory(seed: u64) -> Result<ChargeReport, String> {
+    let clock = SimClock::new();
+    let runtime = InMemoryRuntime::with_dependencies(clock.clone(), ids());
+    run_charge(runtime, clock, seed)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+async fn run_charge_sqlite(seed: u64) -> Result<ChargeReport, String> {
+    let clock = SimClock::new();
+    let session = SqliteSession::open(":memory:").map_err(|err| err.to_string())?;
+    let runtime = SqliteRuntime::with_dependencies(session, clock.clone(), ids());
+    run_charge(runtime, clock, seed)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+async fn run_charge_executor(seed: u64) -> Result<ChargeReport, String> {
+    let clock = SimClock::new();
+    let exec: Arc<dyn SqlExecutor> =
+        Arc::new(RusqliteExecutor::open_in_memory().map_err(|err| err.to_string())?);
+    DurableSqliteKernel::open(exec.clone()).map_err(|err| err.to_string())?;
+    let runtime = StoreRuntime::from_stores(
+        ExecutorJobStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorRecurringStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorOutboxStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorJobAttemptStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorDurableWaitStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorJobContinuationStore::new(exec.clone()).with_clock(clock.clone()),
+        ExecutorInboundTriggerStore::new(exec.clone()),
+        ExecutorResourceLeaseStore::new(exec),
+        clock.clone(),
+        ids(),
+        Arc::new(NoopRuntimeMetrics),
+        Arc::new(NoopRuntimeTracing),
+    );
+    run_charge(runtime, clock, seed)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 fn ids() -> Arc<dyn IdGenerator> {

@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stasis::application::orchestration::tool_registry::ToolRegistry;
 use stasis::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
+use stasis::application::runtime::job_context::{JobContext, JobResult};
+use stasis::application::runtime::service_map::ServiceMap;
+use stasis::application::runtime::typed_job::JobConsumer;
 use stasis::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS;
 use stasis::application::runtime::retention::RetentionPolicy;
 use stasis::application::runtime::store_runtime::StoreRuntime;
@@ -22,7 +25,8 @@ use stasis::domain::runtime::outbox::OutboxPublishPolicy;
 use stasis::domain::runtime::placement::WorkerCapabilities;
 use stasis::domain::runtime::recurring::RecurringDefinition;
 use stasis::domain::runtime::resource_lease::FencingToken;
-use stasis::domain::runtime::typed_contract::StasisEvent;
+use stasis::domain::runtime::step::LoseStepCommit;
+use stasis::domain::runtime::typed_contract::{StasisEvent, StasisJob};
 use stasis::infrastructure::runtime::noop_runtime_metrics::NoopRuntimeMetrics;
 use stasis::infrastructure::sqlite::{
     SIMULATED_ERROR_BEFORE_COMMIT, SIMULATED_LOST_ACK, SIMULATED_TIMEOUT, SqlFault, SqlFaultHook,
@@ -1151,6 +1155,310 @@ const ALL_STATES: [JobState; 7] = [
     JobState::DeadLetter,
     JobState::Canceled,
 ];
+
+#[derive(Clone, Debug)]
+pub struct ChargeReport {
+    pub runs: u32,
+    pub charges: u32,
+    pub keys_stable: bool,
+    pub receipt: String,
+    pub trace: Vec<String>,
+    pub violations: Vec<String>,
+}
+
+struct ChargeGate {
+    runs: AtomicU32,
+    charges: AtomicU32,
+    receipts: Mutex<HashMap<String, String>>,
+    keys: Mutex<Vec<String>>,
+    seen: Mutex<Option<String>>,
+}
+
+struct ChargeHandler {
+    gate: Arc<ChargeGate>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ChargeJob;
+
+impl StasisJob for ChargeJob {
+    const NAME: &'static str = "sim.charge";
+    const VERSION: u32 = 1;
+    type Output = String;
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Approved {
+    approver: String,
+}
+
+impl StasisEvent for Approved {
+    const NAME: &'static str = "sim.approved";
+    const VERSION: u32 = 1;
+}
+
+#[async_trait]
+impl JobConsumer<ChargeJob> for ChargeHandler {
+    async fn consume(&self, _job: ChargeJob, ctx: JobContext) -> JobResult<String> {
+        let gate = self.gate.clone();
+        let receipt = ctx
+            .step("charge", move |step| {
+                let gate = gate.clone();
+                async move {
+                    gate.runs.fetch_add(1, Ordering::SeqCst);
+                    let key = step.key().to_string();
+                    gate.keys.lock().expect("keys").push(key.clone());
+                    let mut receipts = gate.receipts.lock().expect("receipts");
+                    if let Some(existing) = receipts.get(&key) {
+                        return Ok(existing.clone());
+                    }
+                    gate.charges.fetch_add(1, Ordering::SeqCst);
+                    receipts.insert(key, "charged".into());
+                    Ok("charged".into())
+                }
+            })
+            .await?;
+        let _approval = ctx
+            .wait_for::<Approved>()
+            .correlated_by(&ctx.job_id)
+            .timeout(StdDuration::from_secs(86_400))
+            .await?;
+        *self.gate.seen.lock().expect("seen") = Some(receipt.clone());
+        Ok(receipt)
+    }
+}
+
+fn arm_charge<J, R, O, A, W, Cn, I, L>(
+    runtime: &mut StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    gate: &Arc<ChargeGate>,
+    lose: u32,
+) -> Result<()>
+where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    runtime.register_consumer(ChargeHandler {
+        gate: gate.clone(),
+    })?;
+    let mut services = ServiceMap::new();
+    services.insert(LoseStepCommit::times(lose))?;
+    runtime.set_app_services(Arc::new(services));
+    Ok(())
+}
+
+/// Charge inside a step, lose the result commit, retry with the same provider
+/// key, wait, drop the runtime, then resume. The provider is charged once.
+pub async fn run_charge<J, R, O, A, W, Cn, I, L>(
+    runtime: StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    clock: Arc<SimClock>,
+    seed: u64,
+) -> Result<ChargeReport>
+where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    let config = SimConfig::from_seed(seed);
+    let now = clock.now();
+    let mut runtime = runtime;
+    runtime
+        .register_recurring(RecurringDefinition {
+            id: format!("rec-{seed}"),
+            queue: "q0".into(),
+            job_type: "sim".into(),
+            payload_template_ref: "{}".into(),
+            cron_expr: "0/1 * * * * * *".into(),
+            timezone: "UTC".into(),
+            jitter_seconds: 0,
+            enabled: true,
+            max_attempts: config.max_attempts,
+            next_run_at: now,
+            last_run_at: None,
+            lease_owner: None,
+            lease_expires_at: None,
+        })
+        .await?;
+    let gate = Arc::new(ChargeGate {
+        runs: AtomicU32::new(0),
+        charges: AtomicU32::new(0),
+        receipts: Mutex::new(HashMap::new()),
+        keys: Mutex::new(Vec::new()),
+        seen: Mutex::new(None),
+    });
+    arm_charge(&mut runtime, &gate, 1)?;
+    let mut spec = model::Spec::boot(seed, &config, now).with_handler(model::HandlerModel::ChargeWait {
+        signal_type: "sim.approved".into(),
+        correlation: "job-1".into(),
+        timeout_secs: 86_400,
+    });
+    let quiet = FaultPlan::default();
+    let mut trace = Vec::new();
+    let mut violations = Vec::new();
+    if let Err(err) = observe_and_admit(&runtime, &clock, &mut spec, None, &quiet).await {
+        violations.push(err);
+    }
+    let mut job = new_job(1, 0, 0, &config, clock.now());
+    job.job_type = "sim.charge".into();
+    job.payload_ref = serde_json::json!({ "version": 1, "payload": null }).to_string();
+    let enqueued = runtime.enqueue(job).await.map(|()| "job-1".to_string());
+    trace.push(format!("enq {}", show_result(&enqueued)));
+    admit(
+        &runtime,
+        &clock,
+        &mut spec,
+        &Op::Enqueue {
+            n: 1,
+            queue: 0,
+            priority: 0,
+        },
+        &quiet,
+        &mut violations,
+    )
+    .await;
+    let processed = runtime
+        .process_once("q0", "w0", clock.now())
+        .await
+        .map(|id| id.unwrap_or_else(|| "-".into()));
+    trace.push(format!("proc {}", show_result(&processed)));
+    let mut lost = quiet.clone();
+    lost.step_commit_lost = true;
+    admit(
+        &runtime,
+        &clock,
+        &mut spec,
+        &Op::Process { queue: 0, worker: 0 },
+        &lost,
+        &mut violations,
+    )
+    .await;
+    let jump = config.backoff_max_seconds.max(1);
+    clock.advance(jump);
+    trace.push(format!("advance {jump}"));
+    admit(
+        &runtime,
+        &clock,
+        &mut spec,
+        &Op::Advance { secs: jump },
+        &quiet,
+        &mut violations,
+    )
+    .await;
+    let processed = runtime
+        .process_once("q0", "w0", clock.now())
+        .await
+        .map(|id| id.unwrap_or_else(|| "-".into()));
+    trace.push(format!("proc {}", show_result(&processed)));
+    admit(
+        &runtime,
+        &clock,
+        &mut spec,
+        &Op::Process { queue: 0, worker: 0 },
+        &quiet,
+        &mut violations,
+    )
+    .await;
+
+    let spine = Spine {
+        job: runtime.job_store.clone(),
+        recurring: runtime.recurring_store.clone(),
+        outbox: runtime.outbox_store.clone(),
+        attempt: runtime.job_attempt_store.clone(),
+        wait: runtime.wait_store.clone(),
+        continuation: runtime.continuation_store.clone(),
+        inbound: runtime.inbound_trigger_store.clone(),
+        lease: runtime.lease_store.clone(),
+        clock: clock.clone(),
+        ids: spine_ids(&runtime),
+    };
+    runtime = spine.rebuild();
+    arm_charge(&mut runtime, &gate, 0)?;
+    trace.push("crash after-step".into());
+
+    let signaled = runtime
+        .signal("job-1", Approved { approver: "dana".into() })
+        .await
+        .map(|ok| ok.to_string());
+    trace.push(format!("signal {}", show_result(&signaled)));
+    let observed = model::snapshot_from(&runtime)
+        .await
+        .map_err(StasisError::PortFailure)?;
+    if let Err(err) = spec.admit_signal("sim.approved", "job-1", &quiet, &observed) {
+        violations.push(err);
+    }
+    let processed = runtime
+        .process_once("q0", "w0", clock.now())
+        .await
+        .map(|id| id.unwrap_or_else(|| "-".into()));
+    trace.push(format!("proc {}", show_result(&processed)));
+    admit(
+        &runtime,
+        &clock,
+        &mut spec,
+        &Op::Process { queue: 0, worker: 0 },
+        &quiet,
+        &mut violations,
+    )
+    .await;
+
+    let keys = gate.keys.lock().expect("keys").clone();
+    let keys_stable = keys.len() >= 2 && keys.iter().all(|key| key == &keys[0]);
+    Ok(ChargeReport {
+        runs: gate.runs.load(Ordering::SeqCst),
+        charges: gate.charges.load(Ordering::SeqCst),
+        keys_stable,
+        receipt: gate.seen.lock().expect("seen").clone().unwrap_or_default(),
+        trace,
+        violations,
+    })
+}
+
+fn spine_ids<J, R, O, A, W, Cn, I, L>(
+    _runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
+) -> Arc<dyn IdGenerator> {
+    // Rebuild keeps the stores. The id generator is only used for new ids, and
+    // this script does not allocate one after the crash. A fresh generator is unused.
+    Arc::new(stasis::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator::new(1))
+}
+
+fn show_result<T: std::fmt::Display>(value: &Result<T>) -> String {
+    match value {
+        Ok(value) => value.to_string(),
+        Err(err) => format!("err {err}"),
+    }
+}
+
+async fn admit<J, R, O, A, W, Cn, I, L>(
+    runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    clock: &SimClock,
+    spec: &mut model::Spec,
+    op: &Op,
+    faults: &FaultPlan,
+    violations: &mut Vec<String>,
+) where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    if let Err(err) = observe_and_admit(runtime, clock, spec, Some(op), faults).await {
+        violations.push(err);
+    }
+}
 
 pub fn trace_hash(lines: &[String]) -> String {
     let mut hasher = Sha256::new();

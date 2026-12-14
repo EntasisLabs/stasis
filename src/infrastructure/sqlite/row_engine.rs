@@ -126,6 +126,10 @@ pub(crate) enum Scope {
         job_id: String,
         epoch: u64,
     },
+    /// Steps and the generation counter for one job, plus the job row when the grant is checked.
+    Step(String),
+    /// Dead-letter replay. Loads the job, its steps, and its step generation.
+    Replay(String),
 }
 
 pub(crate) fn job_state_name(state: JobState) -> &'static str {
@@ -203,6 +207,8 @@ pub(crate) struct Snapshot {
     signal_payload: HashMap<String, String>,
     continuation_payload: HashMap<String, String>,
     recurring_payload: HashMap<String, String>,
+    step_payload: HashMap<String, String>,
+    step_generation: HashMap<String, i64>,
 }
 
 pub(crate) struct WorkingSet {
@@ -248,6 +254,18 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
             for row in rows {
                 put_staged(&mut snap, row)?;
             }
+            load_steps_where(
+                io,
+                &mut snap,
+                "job_id IN (SELECT job_id FROM runtime_job WHERE state IN ('Succeeded','Failed','DeadLetter','Canceled') AND finished_at IS NOT NULL AND finished_at <= ?1)",
+                &[SqlValue::Integer(*cutoff_ns)],
+            )?;
+            load_step_scopes_where(
+                io,
+                &mut snap,
+                "job_id IN (SELECT job_id FROM runtime_job WHERE state IN ('Succeeded','Failed','DeadLetter','Canceled') AND finished_at IS NOT NULL AND finished_at <= ?1)",
+                &[SqlValue::Integer(*cutoff_ns)],
+            )?;
         }
         Scope::Commit { job_id, epoch } => {
             load_job(io, &mut snap, job_id)?;
@@ -309,6 +327,8 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
         Scope::Delete(id) => {
             load_job(io, &mut snap, id)?;
             load_staged_parent(io, &mut snap, id)?;
+            load_steps_job(io, &mut snap, id)?;
+            load_step_scope(io, &mut snap, id)?;
         }
         Scope::AttemptsJob(id) => load_attempts_job(io, &mut snap, id)?,
         Scope::AttemptsGuardrail(code) => load_attempts_where(
@@ -456,6 +476,11 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
         }
         Scope::Receipt { job_id, epoch } => load_receipt(io, &mut snap, job_id, *epoch)?,
         Scope::Cleanup { job_id, epoch } => load_cleanup(io, &mut snap, job_id, *epoch)?,
+        Scope::Step(id) | Scope::Replay(id) => {
+            load_job(io, &mut snap, id)?;
+            load_steps_job(io, &mut snap, id)?;
+            load_step_scope(io, &mut snap, id)?;
+        }
     }
     let state = snap.state.clone();
     let recurring = snap.recurring.clone();
@@ -479,6 +504,8 @@ pub(crate) fn flush(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
     flush_signals(io, working)?;
     flush_continuations(io, working)?;
     flush_recurring(io, working)?;
+    flush_steps(io, working)?;
+    flush_step_scopes(io, working)?;
     Ok(())
 }
 
@@ -1728,6 +1755,147 @@ fn flush_recurring(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
                 "DELETE FROM runtime_recurring WHERE recurring_id=?1 AND payload=?2 RETURNING recurring_id",
                 &[SqlValue::text(id), SqlValue::Text(old.clone())],
                 "recurring delete",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn load_steps_job(io: &mut dyn SqlIo, snap: &mut Snapshot, job_id: &str) -> Result<()> {
+    load_steps_where(io, snap, "job_id = ?1", &[SqlValue::text(job_id)])
+}
+
+fn load_steps_where(
+    io: &mut dyn SqlIo,
+    snap: &mut Snapshot,
+    filter: &str,
+    params: &[SqlValue],
+) -> Result<()> {
+    let rows = io.query(
+        &format!("SELECT payload FROM runtime_step WHERE {filter}"),
+        params,
+    )?;
+    for row in rows {
+        put_step(snap, row.text(0)?)?;
+    }
+    Ok(())
+}
+
+fn put_step(snap: &mut Snapshot, payload: String) -> Result<()> {
+    check_payload(&payload)?;
+    let step: crate::domain::runtime::step::StepRecord = decode_json(&payload)?;
+    let id = crate::domain::runtime::step::step_storage_id(&step.job_id, step.generation, &step.name);
+    snap.step_payload.insert(id.clone(), payload);
+    snap.state.steps.insert(id, step);
+    Ok(())
+}
+
+fn load_step_scope(io: &mut dyn SqlIo, snap: &mut Snapshot, job_id: &str) -> Result<()> {
+    load_step_scopes_where(io, snap, "job_id = ?1", &[SqlValue::text(job_id)])
+}
+
+fn load_step_scopes_where(
+    io: &mut dyn SqlIo,
+    snap: &mut Snapshot,
+    filter: &str,
+    params: &[SqlValue],
+) -> Result<()> {
+    let rows = io.query(
+        &format!(
+            "SELECT job_id, CAST(generation AS TEXT) FROM runtime_step_scope WHERE {filter}"
+        ),
+        params,
+    )?;
+    for row in rows {
+        let job_id = row.text(0)?;
+        let generation = row.i64(1)?;
+        snap.step_generation.insert(job_id.clone(), generation);
+        snap.state.step_generations.insert(
+            job_id,
+            u64::try_from(generation).map_err(|_| err("step generation"))?,
+        );
+    }
+    Ok(())
+}
+
+fn flush_steps(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
+    for (id, step) in &working.state.steps {
+        let payload = encode_json(step)?;
+        check_payload(&payload)?;
+        let cols = [
+            SqlValue::text(&step.job_id),
+            SqlValue::Integer(as_i64(step.generation)?),
+            SqlValue::text(&step.name),
+            SqlValue::Text(payload.clone()),
+        ];
+        match working.before.step_payload.get(id) {
+            None => {
+                let mut params = vec![SqlValue::text(id)];
+                params.extend(cols);
+                must_cas(
+                    io,
+                    "INSERT INTO runtime_step (step_id, job_id, generation, name, payload) VALUES (?1,?2,?3,?4,?5) RETURNING step_id",
+                    &params,
+                    "step insert",
+                )?;
+            }
+            Some(old) if json_same(old, &payload) => {}
+            Some(old) => {
+                let mut params = vec![SqlValue::text(id)];
+                params.extend(cols);
+                params.push(SqlValue::Text(old.clone()));
+                must_cas(
+                    io,
+                    "UPDATE runtime_step SET job_id=?2, generation=?3, name=?4, payload=?5 WHERE step_id=?1 AND payload=?6 RETURNING step_id",
+                    &params,
+                    "step update",
+                )?;
+            }
+        }
+    }
+    for (id, old) in &working.before.step_payload {
+        if !working.state.steps.contains_key(id) {
+            must_cas(
+                io,
+                "DELETE FROM runtime_step WHERE step_id=?1 AND payload=?2 RETURNING step_id",
+                &[SqlValue::text(id), SqlValue::Text(old.clone())],
+                "step delete",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn flush_step_scopes(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
+    for (job_id, generation) in &working.state.step_generations {
+        let generation = as_i64(*generation)?;
+        match working.before.step_generation.get(job_id) {
+            None => must_cas(
+                io,
+                "INSERT INTO runtime_step_scope (job_id, generation) VALUES (?1,?2) RETURNING job_id",
+                &[SqlValue::text(job_id), SqlValue::Integer(generation)],
+                "step scope insert",
+            )?,
+            Some(old) if *old == generation => {}
+            Some(old) => must_cas(
+                io,
+                "UPDATE runtime_step_scope SET generation=?2 WHERE job_id=?1 AND generation=?3 RETURNING job_id",
+                &[
+                    SqlValue::text(job_id),
+                    SqlValue::Integer(generation),
+                    SqlValue::Integer(*old),
+                ],
+                "step scope update",
+            )?,
+        }
+    }
+    for (job_id, old) in &working.before.step_generation {
+        if !working.state.step_generations.contains_key(job_id) {
+            must_cas(
+                io,
+                "DELETE FROM runtime_step_scope WHERE job_id=?1 AND generation=?2 RETURNING job_id",
+                &[SqlValue::text(job_id), SqlValue::Integer(*old)],
+                "step scope delete",
             )?;
         }
     }

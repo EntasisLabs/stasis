@@ -48,6 +48,7 @@ pub const OPEN_QUESTIONS: &[&str] = &[
     "A handler port error is a retryable failure, not an abandoned lease. The design doc says failure increments attempts and re-enqueues or dead-letters; it does not name the port-error mapping.",
     "wait_for timeout is decided on the next poll. A wait is not timed out on the poll that creates it, even if the deadline is already due. A signal with no captured wait is an unbound buffer and does not by itself wake a job.",
     "Operator fail dead-letters a job that never held a lease, and cancel of an enqueued job does not issue an execution epoch. 'No success without a lease' is about Succeeded, not about those control transitions.",
+    "Steps are memoized by name for the life of the job id. A lost step commit retries without a row. Success and cancel delete the rows. Dead-letter replay keeps them. The script's replay does not ask for a reset, so a stored step stays.",
 ];
 
 /// Harness event name for [`Op::Signal`]. The op carries only the correlation suffix.
@@ -68,7 +69,16 @@ pub enum HandlerModel {
         correlation: String,
         timeout_secs: i64,
     },
+    /// `step("charge")` then `wait_for`. A lost commit retries without storing the step.
+    ChargeWait {
+        signal_type: String,
+        correlation: String,
+        timeout_secs: i64,
+    },
 }
+
+/// JSON `step("charge")` stores for the charge-wait script. `serde_json` of `"charged"`.
+const CHARGE_RESULT: &str = "\"charged\"";
 
 /// `STASIS_SIM_PLANT=1` (or `succeed-without-lease`) distorts the observation so
 /// the spec check fails. Off unless that variable is set. The unit test calls
@@ -172,11 +182,21 @@ pub struct ObservedRecurring {
     pub enabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedStep {
+    pub job_id: String,
+    pub name: String,
+    pub generation: u64,
+    pub result_json: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub jobs: BTreeMap<String, ObservedJob>,
     pub leases: BTreeMap<String, ObservedLease>,
     pub recurring: BTreeMap<String, ObservedRecurring>,
+    /// Keyed by `{job_id}\\t{name}`.
+    pub steps: BTreeMap<String, ObservedStep>,
 }
 
 /// What a live resource fence must answer. `stale_rejected` is the previous
@@ -476,6 +496,12 @@ fn render_snapshot(snapshot: &Snapshot) -> String {
             rec.lease_owner
         ));
     }
+    for step in snapshot.steps.values() {
+        lines.push(format!(
+            "  step {} {} gen={} result={}",
+            step.job_id, step.name, step.generation, step.result_json
+        ));
+    }
     for (id, lease) in &snapshot.leases {
         lines.push(format!(
             "  lease {id} owner={} token={} exp={}",
@@ -575,7 +601,19 @@ struct World {
     keys: BTreeMap<String, String>,
     /// Inbound receipts. A rolled-back trigger does not keep one.
     inbound: BTreeMap<String, String>,
+    /// Completed steps. Keyed by `{job_id}\\t{name}`.
+    steps: BTreeMap<String, SStep>,
+    /// Step generation after an explicit reset. Absent means 0.
+    step_generation: BTreeMap<String, u64>,
     next_seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SStep {
+    job_id: String,
+    name: String,
+    generation: u64,
+    result_json: String,
 }
 
 impl World {
@@ -611,6 +649,8 @@ impl World {
             uncertain_signals: BTreeSet::new(),
             keys: BTreeMap::new(),
             inbound: BTreeMap::new(),
+            steps: BTreeMap::new(),
+            step_generation: BTreeMap::new(),
             next_seq: 1,
         }
     }
@@ -668,6 +708,21 @@ impl World {
                             lease_owner: rec.lease_owner.clone(),
                             lease_expires_at: rec.lease_expires_at,
                             enabled: rec.enabled,
+                        },
+                    )
+                })
+                .collect(),
+            steps: self
+                .steps
+                .iter()
+                .map(|(id, step)| {
+                    (
+                        id.clone(),
+                        ObservedStep {
+                            job_id: step.job_id.clone(),
+                            name: step.name.clone(),
+                            generation: step.generation,
+                            result_json: step.result_json.clone(),
                         },
                     )
                 })
@@ -738,7 +793,34 @@ impl World {
         if faults.crash_after_lease {
             out.extend(self.crash(op, handler));
         }
+        if faults.step_commit_lost {
+            out.extend(self.lost_step_commit(op, handler));
+        }
         out
+    }
+
+    /// The charge closure ran and the result row was not committed. The job retries.
+    fn lost_step_commit(&self, op: &Op, handler: &HandlerModel) -> Vec<World> {
+        let HandlerModel::ChargeWait { .. } = handler else {
+            return Vec::new();
+        };
+        let Op::Process { queue, worker } = op else {
+            return Vec::new();
+        };
+        let base = self.recover_all();
+        let Some(id) = select(&base, *queue) else {
+            return Vec::new();
+        };
+        if base.steps.contains_key(&charge_step_key(&id)) {
+            return Vec::new();
+        }
+        vec![complete(
+            &base,
+            &id,
+            &format!("w{worker}"),
+            Finish::Retry,
+            None,
+        )]
     }
 
     fn apply(
@@ -760,8 +842,16 @@ impl World {
             Op::Publish | Op::Fault => vec![self.clone()],
             Op::Cancel { n } => {
                 let mut world = self.clone();
-                if let Some(job) = world.jobs.get_mut(&format!("job-{n}")) {
+                let id = format!("job-{n}");
+                let live = world
+                    .jobs
+                    .get(&id)
+                    .is_some_and(|job| !terminal(job.state));
+                if let Some(job) = world.jobs.get_mut(&id) {
                     cancel(job);
+                }
+                if live {
+                    drop_steps(&mut world, &id);
                 }
                 vec![world]
             }
@@ -785,6 +875,7 @@ impl World {
                 let remove = world.jobs.get(&id).is_some_and(|job| terminal(job.state));
                 if remove && let Some(job) = world.jobs.remove(&id) {
                     world.keys.remove(&job.idempotency_key);
+                    drop_steps(&mut world, &id);
                 }
                 vec![world]
             }
@@ -939,6 +1030,37 @@ impl World {
                 correlation,
                 timeout_secs,
             } => poll_wait(&base, &id, &worker, signal_type, correlation, *timeout_secs),
+            HandlerModel::ChargeWait {
+                signal_type,
+                correlation,
+                timeout_secs,
+            } => {
+                let key = charge_step_key(&id);
+                let world = if base.steps.contains_key(&key) {
+                    base
+                } else {
+                    let mut world = base.clone();
+                    let generation = world.step_generation.get(&id).copied().unwrap_or(0);
+                    world.steps.insert(
+                        key,
+                        SStep {
+                            job_id: id.clone(),
+                            name: "charge".into(),
+                            generation,
+                            result_json: CHARGE_RESULT.into(),
+                        },
+                    );
+                    world
+                };
+                poll_wait(
+                    &world,
+                    &id,
+                    &worker,
+                    signal_type,
+                    correlation,
+                    *timeout_secs,
+                )
+            }
         }
     }
 
@@ -1194,7 +1316,19 @@ fn complete(
         mark_running(job);
         publish(job, finish, now, defer_at);
     }
+    if matches!(finish, Finish::Success) {
+        drop_steps(&mut world, id);
+    }
     world
+}
+
+fn drop_steps(world: &mut World, job_id: &str) {
+    world.steps.retain(|_, step| step.job_id != job_id);
+    world.step_generation.remove(job_id);
+}
+
+fn charge_step_key(job_id: &str) -> String {
+    format!("{job_id}\tcharge")
 }
 
 fn acquire(job: &mut SJob, generation: u64, worker: &str, now: DateTime<Utc>) {
@@ -1529,10 +1663,30 @@ where
             },
         );
     }
+    let mut steps = BTreeMap::new();
+    for job_id in jobs.keys() {
+        for step in runtime
+            .job_store
+            .list_steps(job_id)
+            .await
+            .map_err(|err| err.to_string())?
+        {
+            steps.insert(
+                format!("{}\t{}", step.job_id, step.name),
+                ObservedStep {
+                    job_id: step.job_id,
+                    name: step.name,
+                    generation: step.generation,
+                    result_json: step.result_json,
+                },
+            );
+        }
+    }
     Ok(Snapshot {
         jobs,
         leases: BTreeMap::new(),
         recurring,
+        steps,
     })
 }
 

@@ -169,6 +169,90 @@ pub trait JobStore: StoreBound {
             "native atomic wakeup unsupported".into(),
         ))
     }
+
+    /// Generation for step keys. Missing scope means `0`.
+    async fn step_generation(&self, job_id: &str) -> Result<u64> {
+        let _ = job_id;
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "durable steps unsupported".into(),
+        ))
+    }
+
+    /// Stored result for `name` at the job's current generation, if the grant still owns the run.
+    async fn read_step(
+        &self,
+        grant: &crate::domain::runtime::execution::ExecutionGrant,
+        name: &str,
+    ) -> Result<Option<crate::domain::runtime::step::StepRecord>> {
+        let _ = (grant, name);
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "durable steps unsupported".into(),
+        ))
+    }
+
+    /// Insert the result if this generation and name have none. A repeat returns the stored row.
+    ///
+    /// This is its own commit. It is not atomic with the later job-state transition.
+    async fn commit_step(
+        &self,
+        grant: &crate::domain::runtime::execution::ExecutionGrant,
+        name: &str,
+        result_json: String,
+    ) -> Result<crate::domain::runtime::step::StepRecord> {
+        let _ = (grant, name, result_json);
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "durable steps unsupported".into(),
+        ))
+    }
+
+    /// Every step row still stored for the job, at any generation.
+    async fn list_steps(&self, job_id: &str) -> Result<Vec<crate::domain::runtime::step::StepRecord>> {
+        let _ = job_id;
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "durable steps unsupported".into(),
+        ))
+    }
+
+    /// Drop step rows and the generation counter. Used when a job finishes or is deleted.
+    async fn delete_steps(&self, job_id: &str) -> Result<()> {
+        let _ = job_id;
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "durable steps unsupported".into(),
+        ))
+    }
+
+    /// Move a dead-lettered job back to `Enqueued`.
+    ///
+    /// `reset_steps` drops completed results and bumps the step generation in the
+    /// same transition. Without it, the next run replays stored step results.
+    async fn replay_dead_letter(
+        &self,
+        job_id: &str,
+        now: DateTime<Utc>,
+        reset_steps: bool,
+    ) -> Result<bool> {
+        let Some(mut job) = self.get(job_id).await? else {
+            return Ok(false);
+        };
+        if job.state != JobState::DeadLetter {
+            return Ok(false);
+        }
+        if reset_steps {
+            return Err(crate::domain::errors::StasisError::PortFailure(
+                "this store cannot reset step results with dead-letter replay".into(),
+            ));
+        }
+        job.state = JobState::Enqueued;
+        job.attempts = 0;
+        job.last_error = None;
+        job.scheduled_at = now;
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        job.finished_at = None;
+        self.save(job).await?;
+        Ok(true)
+    }
     async fn save(&self, job: Job) -> Result<()>;
     async fn get(&self, id: &str) -> Result<Option<Job>>;
     async fn lease_due(
