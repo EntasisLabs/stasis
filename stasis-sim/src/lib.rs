@@ -427,18 +427,18 @@ async fn run_executor(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Out
 /// materialize again after the lease expires. One job remains, keyed on the
 /// original fire time. Memory, SQLite, and the Durable Object executor.
 pub async fn prove_recurring_redelivery() -> Result<(), String> {
-    let memory = {
+    {
         let clock = SimClock::new();
         let runtime = InMemoryRuntime::with_dependencies(clock.clone(), ids());
-        prove_redelivery(runtime, clock).await?
-    };
-    let sqlite = {
+        prove_redelivery(runtime, clock).await?;
+    }
+    {
         let clock = SimClock::new();
         let session = SqliteSession::open(":memory:").map_err(|err| err.to_string())?;
         let runtime = SqliteRuntime::with_dependencies(session, clock.clone(), ids());
-        prove_redelivery(runtime, clock).await?
-    };
-    let executor = {
+        prove_redelivery(runtime, clock).await?;
+    }
+    {
         let clock = SimClock::new();
         let exec: Arc<dyn SqlExecutor> =
             Arc::new(RusqliteExecutor::open_in_memory().map_err(|err| err.to_string())?);
@@ -457,9 +457,8 @@ pub async fn prove_recurring_redelivery() -> Result<(), String> {
             Arc::new(NoopRuntimeMetrics),
             Arc::new(NoopRuntimeTracing),
         );
-        prove_redelivery(runtime, clock).await?
-    };
-    let _ = (memory, sqlite, executor);
+        prove_redelivery(runtime, clock).await?;
+    }
     Ok(())
 }
 

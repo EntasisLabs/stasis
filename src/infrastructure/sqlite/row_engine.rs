@@ -511,6 +511,7 @@ pub(crate) fn flush(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
 
 /// Insert a job and an optional outbox row through the same statement IO the
 /// runtime uses, so a caller-owned transaction can commit them with its own rows.
+#[cfg(feature = "sqlite")]
 pub(crate) fn enqueue_in(
     io: &mut dyn SqlIo,
     job: Job,
@@ -526,6 +527,7 @@ pub(crate) fn enqueue_in(
         state: std::sync::Arc::new(std::sync::RwLock::new(snap.state.clone())),
         inbound: Default::default(),
         clock: std::sync::Arc::new(crate::infrastructure::runtime::system_clock::SystemClock),
+        backoff_seed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
     ready_store(crate::ports::outbound::runtime::job_store::JobStore::insert(
         &jobs, job,
@@ -555,6 +557,7 @@ pub(crate) fn enqueue_in(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 fn ready_store<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     let mut fut = std::pin::Pin::from(Box::new(fut));
     match fut.as_mut().poll(&mut std::task::Context::from_waker(
