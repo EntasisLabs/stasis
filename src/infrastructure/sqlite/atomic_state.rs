@@ -65,6 +65,7 @@ pub(crate) enum Backend {
 pub(crate) struct AtomicState {
     backend: Backend,
     clock: Arc<dyn Clock>,
+    backoff_seed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub(crate) struct Views {
@@ -91,6 +92,7 @@ impl AtomicState {
         Self {
             backend: Backend::Executor(executor),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
     #[cfg(feature = "sqlite")]
@@ -98,11 +100,16 @@ impl AtomicState {
         Self {
             backend: Backend::Native(session),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+    pub fn set_backoff_seed(&self, seed: u64) {
+        self.backoff_seed
+            .store(seed, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(feature = "sqlite")]
     pub fn session(&self) -> &super::session::SqliteSession {
@@ -123,6 +130,7 @@ impl AtomicState {
             state: Arc::new(RwLock::new(loaded.state)),
             inbound: Default::default(),
             clock: self.clock.clone(),
+            backoff_seed: self.backoff_seed.clone(),
         };
         let recurring = InMemoryRecurringStore {
             defs: Arc::new(RwLock::new(loaded.recurring)),
@@ -353,6 +361,7 @@ impl AtomicState {
             state: Arc::new(RwLock::new(loaded.state)),
             inbound: Default::default(),
             clock: self.clock.clone(),
+            backoff_seed: self.backoff_seed.clone(),
         };
         let recurring = InMemoryRecurringStore {
             defs: Arc::new(RwLock::new(loaded.recurring)),

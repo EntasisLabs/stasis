@@ -195,6 +195,7 @@ where
     I: InboundTriggerStore + Clone + 'static,
     L: ResourceLeaseStore + Clone + 'static,
 {
+    runtime.set_backoff_seed(crate::rng::split(rig.seed, "backoff"));
     runtime.register_handler(SimHandler {
         clock: rig.clock.clone(),
         seed: rig.handler_seed,
@@ -1325,6 +1326,7 @@ where
     let config = SimConfig::from_seed(seed);
     let now = clock.now();
     let mut runtime = runtime;
+    runtime.set_backoff_seed(crate::rng::split(seed, "backoff"));
     runtime
         .register_recurring(RecurringDefinition {
             id: format!("rec-{seed}"),

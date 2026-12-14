@@ -379,6 +379,11 @@ where
         self.clock.clone()
     }
 
+    /// Seed full-jitter retry delays. The sim passes a split of `DST_SEED`.
+    pub fn set_backoff_seed(&self, seed: u64) {
+        self.job_store.set_backoff_seed(seed);
+    }
+
     pub fn id_generator(&self) -> Arc<dyn IdGenerator> {
         self.id_generator.clone()
     }

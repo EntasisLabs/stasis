@@ -62,6 +62,7 @@ pub struct SurrealJobStore {
     db: Surreal<Any>,
     table: String,
     clock: Arc<dyn Clock>,
+    backoff_seed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SurrealJobStore {
@@ -74,6 +75,7 @@ impl SurrealJobStore {
             db,
             table: table.into(),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -282,6 +284,10 @@ impl TryFrom<JobRecord> for Job {
 
 crate::async_store! {
 impl JobStore for SurrealJobStore {
+    fn set_backoff_seed(&self, seed: u64) {
+        self.backoff_seed
+            .store(seed, std::sync::atomic::Ordering::Relaxed);
+    }
     async fn pending_lifecycle(&self) -> Result<Vec<(String, ExecutionReceipt)>> {
         SurrealJobStore::pending_lifecycle(self).await
     }
@@ -1376,7 +1382,13 @@ COMMIT TRANSACTION;
             .as_ref()
             .filter(|_| canonical_base_valid)
             .unwrap_or(snapshot);
-        let p = publication(base, outcome.clone(), self.clock.now());
+        let p = publication(
+            base,
+            outcome.clone(),
+            self.clock.now(),
+            self.backoff_seed
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
         let key = format!("{}:execution:{}", snapshot.id, grant.epoch);
         let receipt = ReceiptRecord::from_receipt(&key, &p.receipt)?;
         let response = self

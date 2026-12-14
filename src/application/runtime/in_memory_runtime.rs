@@ -96,6 +96,7 @@ impl
             state: Default::default(),
             inbound: Default::default(),
             clock: clock.clone(),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         Self::from_stores(
             job_store.clone(),
@@ -165,6 +166,7 @@ pub struct InMemoryJobStore {
     pub(crate) state: Arc<RwLock<NativeState>>,
     pub(crate) inbound: Arc<RwLock<HashMap<String, crate::domain::runtime::inbound_trigger::InboundTriggerReceipt>>>,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) backoff_seed: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Default for InMemoryJobStore {
     fn default() -> Self {
@@ -172,6 +174,7 @@ impl Default for InMemoryJobStore {
             state: Default::default(),
             inbound: Default::default(),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 }
@@ -250,7 +253,8 @@ impl InMemoryJobStore {
             other => other,
         };
         snapshot.wakeup_pending = false;
-        let mut publication = publication(&snapshot, outcome, now);
+        let seed = self.backoff_seed.load(std::sync::atomic::Ordering::Relaxed);
+        let mut publication = publication(&snapshot, outcome, now, seed);
         // Receipt digest identifies the submitted outcome, not the native wakeup adjustment.
         publication.receipt.digest = digest;
         if !recovery && let Some(staged) = state.staged.get(&staged_key) {
@@ -362,6 +366,10 @@ fn issue_incarnation(state: &mut NativeState, job: &mut Job) -> Result<()> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl JobStore for InMemoryJobStore {
+    fn set_backoff_seed(&self, seed: u64) {
+        self.backoff_seed
+            .store(seed, std::sync::atomic::Ordering::Relaxed);
+    }
     async fn pending_lifecycle(&self) -> Result<Vec<(String, ExecutionReceipt)>> {
         let state = self
             .state

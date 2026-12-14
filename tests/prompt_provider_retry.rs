@@ -19,6 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use stasis::application::orchestration::runtime_job_payloads::PromptJobPayload;
+use stasis::application::runtime::job_lifecycle::next_backoff_at;
 use stasis::application::runtime::runtime_factory::RuntimeBackend;
 use stasis::application::runtime::stasis_runtime_builder::StasisRuntimeBuilder;
 use stasis::domain::errors::{Result, StasisError};
@@ -313,7 +314,10 @@ async fn prompt_503_retries_then_succeeds_without_rerunning_the_parent() {
     assert_eq!(job.id, prompt_id);
     assert_eq!(job.state, JobState::Enqueued);
     assert_eq!(job.attempts, 1);
-    assert_eq!(job.scheduled_at, start + Duration::seconds(5));
+    let retry_at = next_backoff_at(&job, start, 0);
+    assert_eq!(job.scheduled_at, retry_at);
+    assert!(retry_at >= start);
+    assert!(retry_at <= start + Duration::seconds(5));
     assert!(
         job.last_error
             .as_deref()
@@ -321,7 +325,7 @@ async fn prompt_503_retries_then_succeeds_without_rerunning_the_parent() {
             .contains("status=503")
     );
 
-    clock.set(start + Duration::seconds(5));
+    clock.set(retry_at);
     sdk.process_once("default", "worker-prompt")
         .await
         .expect("second attempt");
@@ -514,16 +518,20 @@ async fn prompt_503_exhausts_three_attempts() {
     let job = sdk.get_job(&id).await.unwrap().unwrap();
     assert_eq!(job.state, JobState::Enqueued);
     assert_eq!(job.attempts, 1);
-    assert_eq!(job.scheduled_at, start + Duration::seconds(5));
+    let first_retry = next_backoff_at(&job, start, 0);
+    assert_eq!(job.scheduled_at, first_retry);
+    assert!(first_retry <= start + Duration::seconds(5));
 
-    clock.set(start + Duration::seconds(5));
+    clock.set(first_retry);
     sdk.process_once("reviews", "worker-reviews").await.unwrap();
     let job = sdk.get_job(&id).await.unwrap().unwrap();
     assert_eq!(job.state, JobState::Enqueued);
     assert_eq!(job.attempts, 2);
-    assert_eq!(job.scheduled_at, start + Duration::seconds(15));
+    let second_retry = next_backoff_at(&job, first_retry, 0);
+    assert_eq!(job.scheduled_at, second_retry);
+    assert!(second_retry <= first_retry + Duration::seconds(10));
 
-    clock.set(start + Duration::seconds(15));
+    clock.set(second_retry);
     sdk.process_once("reviews", "worker-reviews").await.unwrap();
     let job = sdk.get_job(&id).await.unwrap().unwrap();
     assert_eq!(job.id, id);

@@ -30,6 +30,7 @@ pub fn publication(
     snapshot: &Job,
     outcome: JobExecutionOutcome,
     now: DateTime<Utc>,
+    seed: u64,
 ) -> Publication {
     let grant = ExecutionGrant::from_job(snapshot).expect("leased native snapshot");
     let digest = outcome_digest(&outcome);
@@ -58,7 +59,8 @@ pub fn publication(
             diagnostics,
             retry_after_ms,
         } => {
-            let dead = apply_retryable_failure_at(&mut job, now, message.clone(), retry_after_ms);
+            let dead =
+                apply_retryable_failure_at(&mut job, now, message.clone(), retry_after_ms, seed);
             let lifecycle = if dead {
                 JobLifecycleEvent::DeadLettered { message }
             } else {
@@ -201,6 +203,7 @@ pub fn cancellation(current: &Job, now: DateTime<Utc>) -> (Job, OutboxEvent, Exe
             diagnostics: None,
         },
         now,
+        0,
     );
     p.job.state = JobState::Canceled;
     p.job.attempts = current.attempts;
@@ -234,6 +237,7 @@ pub fn operator_failure(current: &Job, now: DateTime<Utc>) -> Publication {
             diagnostics: None,
         },
         now,
+        0,
     );
     let key = format!(
         "{}:incarnation:{}:operator-fail:{}",

@@ -41,6 +41,7 @@ impl ExecutorJobStore {
     }
 }
 crate::async_store! { impl JobStore for ExecutorJobStore {
+fn set_backoff_seed(&self, seed: u64) { self.state.set_backoff_seed(seed); }
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
 async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn admit_inbound(&self, receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt, job: Job) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> { self.state.admit_inbound(receipt, job) }
@@ -167,6 +168,7 @@ impl SqliteJobStore {
 }
 #[cfg(feature = "sqlite")]
 crate::async_store! { impl JobStore for SqliteJobStore {
+fn set_backoff_seed(&self, seed: u64) { self.state.set_backoff_seed(seed); }
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
 async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn admit_inbound(&self, receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt, job: Job) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> { self.state.admit_inbound(receipt, job) }
