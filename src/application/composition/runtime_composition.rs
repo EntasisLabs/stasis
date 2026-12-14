@@ -21,9 +21,13 @@ use crate::infrastructure::agent::json_agent_message_codec::JsonAgentMessageCode
 use crate::infrastructure::llm::genai_chat_client::GenaiChatClient;
 #[cfg(all(feature = "llm-chat", not(feature = "llm-genai")))]
 use crate::infrastructure::llm::mock_chat_client::MockAiChatClient;
+#[cfg(feature = "locus")]
 use crate::infrastructure::memory::locus_context_reader::LocusContextReader;
+#[cfg(feature = "locus")]
 use crate::infrastructure::memory::locus_context_writer::LocusContextWriter;
+#[cfg(feature = "locus")]
 use crate::infrastructure::memory::locus_memory_operations::LocusMemoryOperations;
+#[cfg(feature = "locus")]
 use crate::infrastructure::memory::locus_node_store_factory::{
     LocusMemoryStore, LocusNodeStoreFactory,
 };
@@ -391,6 +395,7 @@ impl RuntimeFactory {
         Arc::new(GraphemeWasmWorkflowEngine::new())
     }
 
+    #[cfg(feature = "locus")]
     pub async fn locus_memory_for(runtime: &RuntimeComposition) -> Result<Arc<LocusMemoryStore>> {
         match runtime {
             RuntimeComposition::InMemory(_) => LocusNodeStoreFactory::in_memory().await,
@@ -408,36 +413,57 @@ impl RuntimeFactory {
     pub async fn ensure_locus_memory_adapters(
         runtime: &RuntimeComposition,
         enable_locus_memory: bool,
-        mut memory_context_reader: Option<Arc<dyn MemoryContextReader>>,
-        mut memory_context_writer: Option<Arc<dyn MemoryContextWriter>>,
-        mut memory_operations: Option<Arc<dyn MemoryOperations>>,
+        memory_context_reader: Option<Arc<dyn MemoryContextReader>>,
+        memory_context_writer: Option<Arc<dyn MemoryContextWriter>>,
+        memory_operations: Option<Arc<dyn MemoryOperations>>,
     ) -> Result<(
         Option<Arc<dyn MemoryContextReader>>,
         Option<Arc<dyn MemoryContextWriter>>,
         Option<Arc<dyn MemoryOperations>>,
     )> {
-        if enable_locus_memory
-            && (memory_context_reader.is_none()
-                || memory_context_writer.is_none()
-                || memory_operations.is_none())
-        {
-            let memory = Self::locus_memory_for(runtime).await?;
-            if memory_context_reader.is_none() {
-                memory_context_reader = Some(Arc::new(LocusContextReader::new(memory.clone())));
-            }
-            if memory_context_writer.is_none() {
-                memory_context_writer = Some(Arc::new(LocusContextWriter::new(memory.clone())));
-            }
-            if memory_operations.is_none() {
-                memory_operations = Some(Arc::new(LocusMemoryOperations::new(memory, None)));
-            }
+        if !enable_locus_memory {
+            return Ok((
+                memory_context_reader,
+                memory_context_writer,
+                memory_operations,
+            ));
         }
 
-        Ok((
-            memory_context_reader,
-            memory_context_writer,
-            memory_operations,
-        ))
+        #[cfg(not(feature = "locus"))]
+        {
+            let _ = runtime;
+            return Err(crate::domain::errors::StasisError::PortFailure(
+                "with_locus_memory requires the `locus` feature".to_string(),
+            ));
+        }
+
+        #[cfg(feature = "locus")]
+        {
+            let mut memory_context_reader = memory_context_reader;
+            let mut memory_context_writer = memory_context_writer;
+            let mut memory_operations = memory_operations;
+            if memory_context_reader.is_none()
+                || memory_context_writer.is_none()
+                || memory_operations.is_none()
+            {
+                let memory = Self::locus_memory_for(runtime).await?;
+                if memory_context_reader.is_none() {
+                    memory_context_reader = Some(Arc::new(LocusContextReader::new(memory.clone())));
+                }
+                if memory_context_writer.is_none() {
+                    memory_context_writer = Some(Arc::new(LocusContextWriter::new(memory.clone())));
+                }
+                if memory_operations.is_none() {
+                    memory_operations = Some(Arc::new(LocusMemoryOperations::new(memory, None)));
+                }
+            }
+
+            Ok((
+                memory_context_reader,
+                memory_context_writer,
+                memory_operations,
+            ))
+        }
     }
 
     /// Identity store for the runtime backend when the caller did not set one.
@@ -450,6 +476,8 @@ impl RuntimeFactory {
         configured: Option<Arc<dyn IdentityMemoryStore>>,
         clock: Arc<dyn Clock>,
     ) -> Result<Option<Arc<dyn IdentityMemoryStore>>> {
+        #[cfg(not(any(feature = "sqlite", feature = "surreal")))]
+        let _ = &clock;
         if configured.is_some() {
             return Ok(configured);
         }
@@ -562,7 +590,7 @@ impl RuntimeFactory {
             EndpointRoutingEventPublisher::new(endpoint_store).fail_on_unsupported_protocol(false);
 
         if transports.is_empty() {
-            #[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+            #[cfg(feature = "http-client")]
             {
                 routing_publisher = routing_publisher.with_http_webhook_transport();
             }

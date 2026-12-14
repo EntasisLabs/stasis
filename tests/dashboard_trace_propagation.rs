@@ -1,3 +1,4 @@
+#![cfg(feature = "dashboard")]
 #![allow(clippy::disallowed_methods)]
 use std::sync::Arc;
 

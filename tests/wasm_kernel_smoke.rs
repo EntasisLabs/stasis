@@ -176,6 +176,7 @@ async fn runtime_sdk_completes_typed_in_memory_job() {
     assert_eq!(stats.dead_letter_jobs, 0);
 }
 
+#[cfg(feature = "locus")]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn locus_memory_store_then_recall_job() {

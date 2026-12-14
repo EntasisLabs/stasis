@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "surreal-native")]
 use surrealdb::Surreal;
+#[cfg(feature = "surreal-native")]
 use surrealdb::engine::any::Any;
 
 use stasis::application::runtime::in_memory_runtime::InMemoryRuntime;
@@ -17,6 +19,7 @@ use stasis::application::runtime::service_map::ServiceMap;
 #[cfg(feature = "sqlite")]
 use stasis::application::runtime::sqlite_runtime::SqliteRuntime;
 use stasis::application::runtime::store_runtime::StoreRuntime;
+#[cfg(feature = "surreal-native")]
 use stasis::application::runtime::surreal_runtime::SurrealRuntime;
 use stasis::application::runtime::typed_job::JobConsumer;
 use stasis::domain::runtime::job::{BackoffPolicy, JobState};

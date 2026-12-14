@@ -9,9 +9,10 @@ use stasis::prelude::{RuntimeBackend, RuntimeSdk, StasisRuntimeBuilder};
 
 #[tokio::test]
 async fn production_example_dry_run_jobs_enqueue_without_provider() {
-    let runtime = RuntimeSdk::from_builder(
-        StasisRuntimeBuilder::new(RuntimeBackend::InMemory).with_locus_memory(),
-    )
+    let builder = StasisRuntimeBuilder::new(RuntimeBackend::InMemory);
+    #[cfg(feature = "locus")]
+    let builder = builder.with_locus_memory();
+    let runtime = RuntimeSdk::from_builder(builder)
     .await
     .expect("in-memory runtime should initialize");
 
@@ -97,6 +98,7 @@ async fn production_example_dry_run_jobs_enqueue_without_provider() {
     assert_eq!(stats.dead_letter_jobs, 0);
 }
 
+#[cfg(all(feature = "surreal-native", feature = "locus"))]
 #[tokio::test]
 async fn surreal_mem_runtime_profile_boots_for_smoke() {
     let runtime = RuntimeSdk::from_builder(

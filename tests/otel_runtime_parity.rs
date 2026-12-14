@@ -14,7 +14,9 @@ use stasis::application::telemetry::keys::{
 use stasis::application::telemetry::spans;
 use stasis::domain::errors::Result;
 use stasis::domain::runtime::job::{BackoffPolicy, NewJob};
+#[cfg(feature = "locus")]
 use stasis::infrastructure::memory::locus_context_reader::LocusContextReader;
+#[cfg(feature = "locus")]
 use stasis::infrastructure::memory::locus_node_store_factory::LocusNodeStoreFactory;
 use stasis::infrastructure::runtime::in_memory_runtime_metrics::InMemoryRuntimeMetrics;
 use stasis::infrastructure::telemetry::{NoopRuntimeTelemetry, NoopRuntimeTracing};
@@ -205,6 +207,7 @@ async fn wired_runtime_emits_worker_and_job_spans_and_metrics() {
     assert!(recorded_spans.iter().any(|name| name == spans::JOB_EXECUTE));
 }
 
+#[cfg(feature = "locus")]
 #[tokio::test]
 async fn builder_wires_memory_recall_telemetry() {
     let store = LocusNodeStoreFactory::in_memory()

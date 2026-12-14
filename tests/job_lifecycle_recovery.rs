@@ -1,3 +1,4 @@
+#![cfg(feature = "surreal-native")]
 #![allow(clippy::disallowed_methods)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
