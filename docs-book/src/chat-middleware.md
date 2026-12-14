@@ -159,9 +159,13 @@ The `AiChatToolInterceptor` port receives an `AiToolCallEnvelope` for each inter
 
 Implement `ChatClientMiddleware` to inject custom behavior into the pipeline:
 
-```rust
+`AiChatClient` and `ChatClientMiddleware` are not in `prelude`. Import them from the modules below. `AiChatClient::complete` takes `ChatRequest`, which is compiled with `llm-chat` (`llm-genai` or `llm-openai-http`). `with_chat_middleware` is compiled with `llm-genai`. The sketch is not a default-feature doctest for that reason.
+
+```rust,ignore
 use std::sync::Arc;
-use stasis::prelude::{AiChatClient, ChatClientMiddleware};
+
+use stasis::application::runtime::chat_client_middleware::ChatClientMiddleware;
+use stasis::ports::outbound::ai_chat_client::AiChatClient;
 
 pub struct MyMiddleware;
 

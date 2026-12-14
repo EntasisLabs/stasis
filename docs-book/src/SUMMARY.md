@@ -1,67 +1,71 @@
 # Summary
 
 - [Introduction](./introduction.md)
-- [Getting Started](./getting-started.md)
+- [Quickstart](./getting-started.md)
+- [Core concepts](./core-concepts.md)
 
-## Architecture
+# Guides
 
-- [Architecture Overview](./architecture-overview.md)
+- [Defining jobs](./defining-jobs.md)
+- [Scheduling](./scheduling.md)
+  - [Recurring jobs](./recurring-jobs.md)
+- [Continuations](./continuations.md)
+- [Waits and signals](./waits-and-signals.md)
+- [Durable steps](./durable-steps.md)
+  - [Execution model](./execution-model.md)
+- [Receiving messages](./receiving-messages.md)
+- [Workers](./workers.md)
+- [Storage backends](./storage-backends.md)
+  - [SQLite schema](./sqlite-schema.md)
+  - [SurrealDB schema](./surrealdb-schema.md)
+  - [Workers Durable Object SQLite](./workers-durable-sqlite.md)
+- [Testing with stasis-sim](./testing-with-stasis-sim.md)
+- [Runtime builder](./runtime-builder.md)
+- [Job runtime design](./runtime-job-design.md)
+- [Architecture overview](./architecture-overview.md)
 
-## Runtime
+# Operations
 
-- [Execution Model](./execution-model.md)
-- [Job Runtime Design](./runtime-job-design.md)
-- [Runtime Builder and Wiring Guide](./runtime-builder.md)
-- [Recurring Jobs](./recurring-jobs.md)
-- [`stasisd` Declarative Engine](./stasisd.md)
-- [`stasisd` Operator Runbook](./stasisd-runbook.md)
-- [Retention and Replay](./retention-replay.md)
-- [Lineage and Observability](./lineage-observability.md)
-- [OpenTelemetry](./opentelemetry.md)
+- [Dashboard](./dashboard-operations-guide.md)
+  - [Dashboard concept](./command-center-dashboard.md)
+- [Deployment](./deployment.md)
+  - [Environment configuration](./environment-configuration.md)
+- [Retention and replay](./retention-replay.md)
+- [Observability](./observability.md)
+  - [Lineage](./lineage-observability.md)
+  - [OpenTelemetry](./opentelemetry.md)
+- [Clusters](./clusters.md)
+  - [Outbound endpoint routing](./control-plane-endpoint-routing.md)
+- [`stasisd`](./stasisd.md)
+  - [`stasisd` operator runbook](./stasisd-runbook.md)
 
-## Orchestration
+# Integrations
 
-- [Orchestration Patterns](./orchestration-patterns.md)
-- [Chat Middleware Pipeline](./chat-middleware.md)
-- [Grapheme Workflow Handlers](./grapheme-workflow-handlers.md)
-- [Agent Coordination](./agent-coordination.md)
+- [AI jobs](./llm-providers.md)
+  - [Orchestration patterns](./orchestration-patterns.md)
+  - [Chat middleware](./chat-middleware.md)
+  - [Tool macro](./stasis-tool-macro.md)
+  - [Agent coordination](./agent-coordination.md)
+  - [Agent platform contracts](./agent-platform-contracts.md)
+- [Grapheme workflows](./grapheme-workflow-handlers.md)
+- [Locus memory](./memory-operations.md)
+  - [Identity memory](./identity-memory-layer.md)
+- [WebAssembly](./cookbook/embed-stasis-browser-host.md)
+- [Extension points](./extension-points.md)
 
-## Memory
+# Cookbook
 
-- [Memory Operations Reference](./memory-operations.md)
-- [Identity Memory Layer](./identity-memory-layer.md)
+- [Cookbook overview](./cookbook.md)
+- [Platform builder: external participants](./cookbook/platform-builder-external-participant.md)
+- [Production agentic workflows](./cookbook/production-agentic-workflows.md)
+- [Runtime and dashboard bootstrap](./cookbook/runtime-dashboard-bootstrap.md)
+- [Workflow builder starting object](./cookbook/workflow-builder-starting-object.md)
+- [Identity memory change control](./cookbook/identity-memory-change-control.md)
+- [Memory maintenance and rollups](./cookbook/memory-maintenance-rollups.md)
 
-## Integration
+# Reference
 
-- [Environment Configuration](./environment-configuration.md)
-- [LLM Providers (genai 0.6.x)](./llm-providers.md)
-- [Agent Platform Runtime Contracts](./agent-platform-contracts.md)
-- [Extension Points and Port Contracts](./extension-points.md)
-- [Stasis Tool Macro](./stasis-tool-macro.md)
-- [Control Plane and Endpoint Routing](./control-plane-endpoint-routing.md)
-
-## Command Center
-
-- [Dashboard Concept](./command-center-dashboard.md)
-- [Dashboard Operations Guide](./dashboard-operations-guide.md)
-
-## Cookbook
-
-- [Cookbook Overview](./cookbook.md)
-- [Platform Builder: External Participants](./cookbook/platform-builder-external-participant.md)
-- [Production Agentic Workflows](./cookbook/production-agentic-workflows.md)
-- [Runtime and Dashboard Bootstrap](./cookbook/runtime-dashboard-bootstrap.md)
-- [Workflow Builder Starting Object](./cookbook/workflow-builder-starting-object.md)
-- [Identity Memory Change Control](./cookbook/identity-memory-change-control.md)
-- [Memory Maintenance and Rollups](./cookbook/memory-maintenance-rollups.md)
-- [Embed Stasis in a Browser Host](./cookbook/embed-stasis-browser-host.md)
-
-## Data Contracts
-
-- [SurrealDB Schema](./surrealdb-schema.md)
-- [SQLite Schema](./sqlite-schema.md)
-- [Workers Durable Object SQLite](./workers-durable-sqlite.md)
-
-## Decision Records
-
-- [Architecture Decision Records](./adr.md)
+- [API reference](./api-reference.md)
+- [Feature flags](./feature-flags.md)
+- [Changelog](./changelog.md)
+- [Architecture decision records](./adr.md)

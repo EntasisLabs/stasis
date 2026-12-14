@@ -49,12 +49,13 @@ println!("groups={} scanned={}", aggregate.total_groups, aggregate.scanned_nodes
 
 ```rust
 use stasis::ports::outbound::memory::memory_models::{
-    MemoryScope, MemoryTransformOperation, MemoryTransformRequest,
+    MemoryFilter, MemoryScope, MemoryTransformOperation, MemoryTransformRequest,
 };
 
 let preview = ops
     .transform(&MemoryTransformRequest {
         scope: MemoryScope::default(),
+        filter: MemoryFilter::default(),
         operation: MemoryTransformOperation::EmbedBackfill,
         dry_run: true,
         batch_size: 100,
@@ -73,9 +74,14 @@ println!(
 ### 4. Apply transform
 
 ```rust
+use stasis::ports::outbound::memory::memory_models::{
+    MemoryFilter, MemoryScope, MemoryTransformOperation, MemoryTransformRequest,
+};
+
 let apply = ops
     .transform(&MemoryTransformRequest {
         scope: MemoryScope::default(),
+        filter: MemoryFilter::default(),
         operation: MemoryTransformOperation::EmbedBackfill,
         dry_run: false,
         batch_size: 100,

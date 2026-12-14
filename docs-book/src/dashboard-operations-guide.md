@@ -92,6 +92,7 @@ Reference: src/dashboard/integration.rs
 | /inspect/node/{id} | GET | Node inspector |
 | /inspect/endpoint/{id} | GET | Endpoint inspector |
 | /inspect/event/{id} | GET | Event inspector |
+| /inspect/poison | GET | Poison records from HTTP and RabbitMQ receive (newest 1000) |
 | /assets/{name} | GET | Static dashboard assets |
 
 ### Action routes

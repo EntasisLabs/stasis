@@ -26,7 +26,7 @@
 
 ## Executive Summary
 
-Stasis uses DDD + Hexagonal architecture and an event-driven runtime backed by SurrealDB. The platform now composes three capability planes under one framework boundary:
+Stasis uses DDD + Hexagonal architecture and an event-driven runtime. Job state lives in memory, SQLite, SurrealDB, or a Cloudflare Durable Object. SurrealDB is one of those stores. The platform composes three capability planes under one framework boundary:
 
 1. Stasis orchestration/runtime core for durable job execution and observability.
 2. Grapheme workflow execution for policy-governed workflow jobs.
@@ -42,7 +42,7 @@ The runtime is designed for at-least-once job execution with deterministic idemp
 
 ## Architecture Principles
 
-1. Durable by default: critical execution state lives in SurrealDB.
+1. Durable by default: critical execution state lives in the configured store (memory, SQLite, SurrealDB, or Durable Object SQLite).
 2. Event-driven orchestration: capabilities coordinate via events, not direct coupling.
 3. Local determinism: chain-of-responsibility pipelines are used inside a single job execution path.
 4. Context by reference: STTP node IDs are passed across job boundaries rather than large payload blobs.
@@ -205,6 +205,8 @@ stateDiagram-v2
   enqueued --> leased: lease acquired
   leased --> running: worker starts
   running --> succeeded: handler success
+  running --> waiting: wait_for parks the attempt
+  waiting --> enqueued: job row is Enqueued until the next lease
   running --> failed: handler error
   failed --> enqueued: retry scheduled
   failed --> dead_letter: retries exhausted
@@ -214,6 +216,8 @@ stateDiagram-v2
   succeeded --> [*]
   canceled --> [*]
 ```
+
+`waiting` is not a `JobState`. `wait_for` stores the job as `Enqueued` with a future `scheduled_at` and a `DurableWaitRecord` in `Pending`. The next lease starts the handler from the top. See [Waits and signals](./waits-and-signals.md).
 
 ## Chain of Responsibility Boundary
 

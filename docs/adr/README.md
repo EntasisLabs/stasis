@@ -46,8 +46,8 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
-| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-14 |
-| ADR-0015 | Durable Steps | Accepted | 2026-12-14 |
+| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-13 |
+| ADR-0015 | Durable Steps | Accepted | 2026-12-13 |
 
 ## Decision Dependency Diagram
 

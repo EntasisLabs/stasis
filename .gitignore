@@ -7,3 +7,4 @@ package-lock.json
 .env
 .env.local
 .env.*.local
+/docs-book/book/

@@ -46,8 +46,8 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
-| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-14 |
-| ADR-0015 | Durable Steps | Accepted | 2026-12-14 |
+| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-13 |
+| ADR-0015 | Durable Steps | Accepted | 2026-12-13 |
 
 ## Decision Dependency Diagram
 
@@ -143,6 +143,7 @@ flowchart TD
 - Status: Accepted
 - Context: Locus 0.5 and Grapheme 0.7 can target WASM, but `stasis-rs` was a native-only crate graph (Axum, SurrealKV, genai, `rt-multi-thread`) with no `wasm32` cfg or CI gate.
 - Decision: Compile the Stasis *kernel* to `wasm32-unknown-unknown` behind `--no-default-features`; keep `stasisd`, dashboard, SurrealKV, and native transports on a `native` default feature bundle.
+- As of 0.17.0 the default feature set is empty, so `--no-default-features` and a plain build are the same kernel. `native` is an alias of `full`, which is that host graph. See [Feature flags](./feature-flags.md).
 - Consequences:
   - Positive: browser/edge hosts can embed the same job/memory/tool contracts; Locus WASM work becomes consumable.
   - Tradeoff: optional-dependency and cfg churn; Grapheme host and dashboard stay native-first.

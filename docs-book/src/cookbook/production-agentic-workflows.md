@@ -16,6 +16,8 @@ Run production-style agentic jobs with real LLM providers, durable runtime wirin
 
 ## Prerequisites
 
+Enable `full`, or `ai` plus `llm-genai` and `locus`. `.with_ai()` registers the handlers. The `ai` feature does the same from `StasisRuntimeBuilder::new`. `locus` is what `.with_locus_memory()` links.
+
 Set provider and auth environment variables before running these patterns.
 
 OpenAI example:
@@ -104,7 +106,9 @@ fn production_memory_policy() -> MemoryPolicyPayload {
 #[tokio::main]
 async fn main() -> Result<()> {
     let backend = RuntimeBackend::InMemory;
-    let builder = StasisRuntimeBuilder::new(backend).with_locus_memory();
+    let builder = StasisRuntimeBuilder::new(backend)
+        .with_ai()
+        .with_locus_memory();
     let builder = builder.with_tool(FetchKnowledgeBaseTool)?;
 
     let runtime = RuntimeSdk::from_builder(builder).await?;
@@ -127,6 +131,7 @@ let prompt_payload = PromptJobPayload {
     system_prompt: Some("You are a reliability engineer. Be concise and actionable.".to_string()),
     policy_profile: Some("prod.sre".to_string()),
     model_hint: Some("fast-reasoning".to_string()),
+    reasoning_effort: None,
     memory_policy: Some(production_memory_policy()),
 };
 
@@ -152,6 +157,7 @@ let tool_payload = ToolLoopJobPayload {
     system_prompt: Some("Call tools when needed and cite tool output in the final answer.".to_string()),
     policy_profile: Some("prod.ops".to_string()),
     model_hint: Some("tool-use".to_string()),
+    reasoning_effort: None,
     tool_name: "fetch_knowledge_base".to_string(),
     tool_input: Some(serde_json::json!({ "topic": "release rollout" })),
     tool_call_mode: Some(AgentToolCallMode::Strict),
@@ -180,6 +186,7 @@ let turn_payload = AgentTurnJobPayload {
     system_prompt: Some("Prioritize clarity, impact, and next checkpoint.".to_string()),
     policy_profile: Some("prod.incident".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     tool_name: "fetch_knowledge_base".to_string(),
     tool_input: Some(serde_json::json!({ "topic": "incident communications" })),
     tool_call_mode: Some(AgentToolCallMode::Auto),
@@ -212,16 +219,19 @@ let session_payload = AgentSessionJobPayload {
             system_prompt: Some("Break the plan into milestones and dependencies.".to_string()),
             tool_name: "fetch_knowledge_base".to_string(),
             tool_input: Some(serde_json::json!({ "topic": "deployment sequencing" })),
+            ..Default::default()
         },
         AgentSessionParticipantPayload {
             agent_id: "sre_reviewer".to_string(),
             system_prompt: Some("Focus on blast radius and rollback readiness.".to_string()),
             tool_name: "fetch_knowledge_base".to_string(),
             tool_input: Some(serde_json::json!({ "topic": "rollback policy" })),
+            ..Default::default()
         },
     ],
     policy_profile: Some("prod.review".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     max_turns: Some(4),
     tool_call_mode: Some(AgentToolCallMode::Auto),
     memory_policy: Some(production_memory_policy()),
@@ -249,6 +259,7 @@ let sequential_payload = SequentialPatternJobPayload {
     initial_user_prompt: "Ship a safe canary rollout for service A".to_string(),
     policy_profile: Some("prod.release".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     stages: vec![
         SequentialStageJobPayload {
             stage_id: "plan".to_string(),
@@ -256,6 +267,7 @@ let sequential_payload = SequentialPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
         SequentialStageJobPayload {
             stage_id: "risk".to_string(),
@@ -263,6 +275,7 @@ let sequential_payload = SequentialPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
     ],
 };
@@ -294,6 +307,7 @@ let concurrent_payload = ConcurrentPatternJobPayload {
     initial_user_prompt: "Assess release quality from three angles".to_string(),
     policy_profile: Some("prod.release".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     tool_call_mode: None,
     memory_policy: None,
     merge_strategy: Some("join_with_headers".to_string()),
@@ -336,6 +350,7 @@ let handoff_payload = HandoffPatternJobPayload {
     initial_user_prompt: "Create launch communication pack".to_string(),
     policy_profile: Some("prod.launch".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     turns: vec![
         HandoffTurnJobPayload {
             actor_id: "planner".to_string(),
@@ -343,6 +358,7 @@ let handoff_payload = HandoffPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
         HandoffTurnJobPayload {
             actor_id: "editor".to_string(),
@@ -350,6 +366,7 @@ let handoff_payload = HandoffPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
     ],
 };
@@ -379,6 +396,7 @@ let orchestrator_payload = OrchestratorPatternJobPayload {
     initial_user_prompt: "Need guidance for a high-risk release with potential rollback".to_string(),
     policy_profile: Some("prod.release".to_string()),
     model_hint: Some("balanced".to_string()),
+    reasoning_effort: None,
     routes: vec![
         OrchestratorRouteJobPayload {
             route_id: "incident_path".to_string(),
@@ -387,6 +405,7 @@ let orchestrator_payload = OrchestratorPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
         OrchestratorRouteJobPayload {
             route_id: "standard_path".to_string(),
@@ -395,6 +414,7 @@ let orchestrator_payload = OrchestratorPatternJobPayload {
             system_prompt: None,
             policy_profile: None,
             model_hint: None,
+            reasoning_effort: None,
         },
     ],
 };

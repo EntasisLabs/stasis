@@ -90,7 +90,7 @@ Expected result: 200 and HTML action status fragment.
 
 ## Embedded Variant
 
-Mount dashboard routes into your existing Axum application using the same bootstrap as the standalone binary:
+Mount dashboard routes into your existing Axum application. This snippet needs the `dashboard` feature (`full` includes it). `bootstrap` returns `EnvError`, so map it into `StasisError` before `?`.
 
 ```rust
 use std::sync::Arc;
@@ -102,7 +102,9 @@ use stasis::dashboard::{
 
 #[tokio::main]
 async fn main() -> stasis::domain::errors::Result<()> {
-    stasis::config_prelude::bootstrap()?;
+    stasis::config_prelude::bootstrap().map_err(|err| {
+        stasis::domain::errors::StasisError::PortFailure(err.to_string())
+    })?;
 
     let service = build_dashboard_query_service(DashboardBootstrapOptions::default()).await?;
 

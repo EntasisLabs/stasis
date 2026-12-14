@@ -1,3 +1,4 @@
+//! Application services: runtime composition, job execution, and use cases.
 pub mod composition;
 pub mod config;
 pub mod dto;

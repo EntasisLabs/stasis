@@ -5,7 +5,7 @@
 - Document Type: Architecture Standard
 - Audience: Engineer, Architect
 - Stability: Evolving
-- Last Verified: 2026-12-14
+- Last Verified: 2026-12-13
 - Verified Against:
   - src/domain/runtime/step.rs
   - src/application/runtime/job_context.rs
@@ -22,7 +22,7 @@ Accepted
 
 ## Date
 
-2026-12-14
+2026-12-13
 
 ## Context
 

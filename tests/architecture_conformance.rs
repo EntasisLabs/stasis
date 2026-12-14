@@ -218,7 +218,7 @@ fn medousa_source_avoids_internal_stasis_layer_imports() {
 }
 
 #[test]
-fn pr_template_references_rfc_and_plan() {
+fn pr_template_references_the_rfc_and_the_published_package() {
     let repo_root = env!("CARGO_MANIFEST_DIR");
     let template_path = format!("{repo_root}/.github/pull_request_template.md");
     let content = fs::read_to_string(template_path).expect("pull request template should exist");
@@ -228,8 +228,12 @@ fn pr_template_references_rfc_and_plan() {
         "PR template must reference the architecture RFC"
     );
     assert!(
-        content.contains("stasis-framework-implementation-plan.md"),
-        "PR template must reference the implementation plan"
+        !content.contains("stasis-framework-implementation-plan.md"),
+        "that implementation plan is not in the repository"
+    );
+    assert!(
+        content.contains("cargo test -p stasis-rs"),
+        "the library package name is stasis-rs"
     );
 }
 

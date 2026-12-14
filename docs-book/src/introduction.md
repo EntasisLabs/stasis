@@ -5,28 +5,28 @@
 - Document Type: Book Overview
 - Audience: Engineer, Architect, Operator
 - Stability: Stable
-- Last Verified: 2026-09-26
-- Verified Against: Stasis 0.13.0 release
+- Last Verified: 2026-12-14
+- Verified Against: Stasis 0.17.0
 
-Stasis is an agentic framework SDK with a durable job orchestration runtime.
+Stasis is a durable job runtime for Rust. Jobs are plain structs. State lives in memory, SQLite, SurrealDB, or a Cloudflare Durable Object. LLM and agent work is one kind of job, behind the `ai` feature.
 
-If you are new to Stasis, start with [Getting Started](./getting-started.md) before diving into architecture details.
+If you are new to Stasis, start with the [Quickstart](./getting-started.md). It compiles with the default features, which are empty.
 
-This book is the architecture reference for the runtime and covers:
+This book covers:
 
-1. System architecture and decision boundaries.
-2. Runtime behavior and reliability semantics.
-3. SurrealDB schema contracts.
-4. Architecture Decision Records (ADRs).
+1. How to define, schedule, wait, and receive jobs.
+2. How the worker and the stores behave.
+3. How to run the dashboard, `stasisd`, and a cluster.
+4. How Grapheme, Locus, and WebAssembly plug in.
+5. Feature flags, the changelog, and the ADRs.
 
 ## How to Read This Book
 
-1. Start with Getting Started for a first end-to-end run.
-2. Read Runtime Builder and Job Runtime Design for runtime behavior.
-3. Read Architecture Overview to understand system boundaries and flow.
-4. Use SurrealDB Schema as the source of truth for data contracts.
-5. Review Extension Points for integration contracts and ADRs for rationale.
+1. [Quickstart](./getting-started.md) and [Core concepts](./core-concepts.md).
+2. The guides for jobs, scheduling, continuations, waits, steps, receive, and workers.
+3. [Feature flags](./feature-flags.md) before enabling SQLite, SurrealDB, the dashboard, or AI.
+4. [Architecture overview](./architecture-overview.md) and the ADRs when you need the rationale.
 
 ## Scope
 
-This book documents the Stasis 0.11.x runtime architecture and operational semantics. Reference pages marked **Stable** are verified against the current release train. It does not define production deployment topology beyond the cookbook recipes.
+This book documents the 0.17.0 runtime. Reference pages marked **Stable** are verified against that tree. SurrealDB is one store among several. The default build does not link it.

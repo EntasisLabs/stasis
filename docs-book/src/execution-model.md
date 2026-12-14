@@ -12,6 +12,42 @@
   - src/application/runtime/store_runtime.rs
   - docs/adr/ADR-0015-durable-steps.md
 
+## A step in a handler
+
+`step.key()` is the provider idempotency key for this run. The [durable steps](./durable-steps.md) page shows a retry that does not call the closure twice. The shape of the call is:
+
+```rust
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Serialize, Deserialize)]
+struct Charge {
+    cents: u64,
+}
+
+impl StasisJob for Charge {
+    const NAME: &'static str = "charge";
+    const VERSION: u32 = 1;
+    type Output = String;
+}
+
+struct ChargeHandler;
+
+#[stasis::async_trait]
+impl JobConsumer<Charge> for ChargeHandler {
+    async fn consume(&self, job: Charge, ctx: JobContext) -> JobResult<String> {
+        let cents = job.cents;
+        ctx.step("charge", move |step| async move {
+            let key = step.key().to_string();
+            Ok(format!("{key}:{cents}"))
+        })
+        .await
+    }
+}
+
+fn main() {}
+```
+
 ## What a handler re-runs
 
 Stasis leases a job and calls the handler. `wait_for` parks the job and releases the worker. The next entry, whether the signal arrived, the lease was recovered, or the handler returned a retryable error, starts the function from the top. There is no stored program counter.
