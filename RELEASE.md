@@ -6,19 +6,19 @@ This workspace already publishes under the `stasis-rs*` names because [`stasis`]
 
 | Crate | Version in tree | Registry (as of 2026-12-14) | Action |
 | --- | --- | --- | --- |
-| `stasis-rs-macros` | 0.17.0 | crates.io **0.1.0** | Publish **0.17.0** first. Do **not** republish 0.1.0 |
-| `stasis-rs` | 0.17.0 | crates.io latest **0.15.0** (2026-10-24); **0.16.0** may already be uploaded by hand | Publish **0.17.0** after macros |
+| `stasis-rs-macros` | 0.17.1 | crates.io **0.17.0** (published with tag `v0.17.0`). **0.1.0** is an older upload | Publish **0.17.1** first. Do **not** republish 0.1.0 or 0.17.0 |
+| `stasis-rs` | 0.17.1 | crates.io **0.17.0** (published from `0a8468c`, tag `v0.17.0`) | Publish **0.17.1** after macros |
 | `stasisd` | 0.1.0 | not published | `publish = false` (workspace binary only) |
-| `stasis-wasm` | 0.17.0 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-11). **0.15.0** and **0.16.0** may not be on npm | Publish npm **0.17.0** (built against kernel 0.17.0) when you choose to. This PR does not publish it |
+| `stasis-wasm` | 0.17.1 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-11). **0.15.0**, **0.16.0**, and **0.17.0** may not be on npm | Publish npm **0.17.1** (built against kernel 0.17.1) when you choose to. This PR does not publish it |
 
 Owner of both crates.io packages: [`theelevators`](https://github.com/theelevators) (Tom Vazquez). Publishing requires that account (or a new owner) plus a crates.io API token and 2FA.
 
 ## Ordered publish sequence
 
-1. **`stasis-rs-macros` 0.17.0** — upload first. crates.io already has **0.1.0**; do not republish that version. `stasis-rs` 0.17.0 depends on `stasis-rs-macros = "0.17.0"`.
-2. **`stasis-rs` 0.17.0** — upload second, after macros 0.17.0 is on the index.
+1. **`stasis-rs-macros` 0.17.1** — upload first. crates.io already has **0.1.0** and **0.17.0**; do not republish those versions. `stasis-rs` 0.17.1 depends on `stasis-rs-macros = "0.17.1"`.
+2. **`stasis-rs` 0.17.1** — upload second, after macros 0.17.1 is on the index.
 
-The macros crate's public API is unchanged. The version moves with `stasis-rs` because the path dependency is pinned to 0.17.0.
+The macros crate's public API is unchanged. The version moves with `stasis-rs` because the path dependency is pinned to 0.17.1.
 
 ## Commands (token required for the real upload)
 
@@ -40,12 +40,12 @@ cargo publish -p stasis-rs-macros
 cargo publish -p stasis-rs
 ```
 
-`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.17.0`. Macros 0.17.0 must be on the index before `stasis-rs` 0.17.0.
+`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.17.1`. Macros 0.17.1 must be on the index before `stasis-rs` 0.17.1.
 
 To yank a mistaken upload (does not delete; only hides from new resolvers):
 
 ```bash
-cargo yank --vers 0.17.0 stasis-rs
+cargo yank --vers 0.17.1 stasis-rs
 ```
 
 ## Blockers that require the crate owner
@@ -126,7 +126,7 @@ Scratch files (`showtest.md`, `*.gr`) were not in the tarball. `stasisd` was not
 
 ## npm (`stasis-wasm`)
 
-The registry name `stasis-wasm` is taken by this project. The Rust crate stays `publish = false`. npm **0.14.0** is the latest upload (checked 2026-12-11). This tree's package version is **`stasis-wasm@0.17.0`**, built against kernel `stasis-rs` **0.17.0** with the `locus` feature. Do not upload it from this change; the runbook is the procedure.
+The registry name `stasis-wasm` is taken by this project. The Rust crate stays `publish = false`. npm **0.14.0** is the latest upload (checked 2026-12-11). This tree's package version is **`stasis-wasm@0.17.1`**, built against kernel `stasis-rs` **0.17.1** with the `locus` feature. Do not upload it from this change; the runbook is the procedure.
 
 `pkg/` and `pkg-node/` are gitignored; they are produced on the machine that publishes. `prepack` / `prepublishOnly` build them if missing, then run the Node smoke test.
 
@@ -157,8 +157,8 @@ CONFIRM_PUBLISH=yes ./scripts/publish-npm.sh --execute
 To unpublish within 72 hours (npm policy; prefer deprecate for anything already downloaded):
 
 ```bash
-npm unpublish stasis-wasm@0.17.0
-npm deprecate stasis-wasm@0.17.0 "reason"
+npm unpublish stasis-wasm@0.17.1
+npm deprecate stasis-wasm@0.17.1 "reason"
 ```
 
 ### Blockers that require you
