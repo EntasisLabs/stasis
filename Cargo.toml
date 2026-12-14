@@ -234,5 +234,9 @@ locus-surreal-adapter = { version = "0.2.0", optional = true, default-features =
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 
+[[example]]
+name = "check_job_outcome"
+required-features = ["sqlite"]
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

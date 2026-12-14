@@ -222,11 +222,12 @@ impl JobHandler for ToolLoopJobHandler {
                     .to_string()
                 };
 
-                return Ok(JobExecutionOutcome::FatalFailure {
-                    message: error_text,
-                    execution_id: None,
-                    diagnostics: Some(diagnostics),
-                });
+                return Ok(
+                    crate::application::runtime::provider_retry::outcome_from_provider_error(
+                        &error_text,
+                        diagnostics,
+                    ),
+                );
             }
         };
 

@@ -41,12 +41,21 @@ impl OpenAiHttpTransport for ReqwestOpenAiTransport {
             .send()
             .await
             .map_err(|err| {
-                StasisError::PortFailure(format!("openai http request failed: {err}"))
+                crate::application::runtime::provider_retry::provider_transport_error(format!(
+                    "openai http request failed: {err}"
+                ))
             })?;
 
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(crate::application::runtime::provider_retry::parse_retry_after);
         let bytes = response.bytes().await.map_err(|err| {
-            StasisError::PortFailure(format!("openai http response body failed: {err}"))
+            crate::application::runtime::provider_retry::provider_transport_error(format!(
+                "openai http response body failed: {err}"
+            ))
         })?;
         let parsed: Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
@@ -55,7 +64,13 @@ impl OpenAiHttpTransport for ReqwestOpenAiTransport {
             let message = api_error_message(&parsed).unwrap_or_else(|| {
                 format!("openai http {status}: {}", String::from_utf8_lossy(&bytes))
             });
-            return Err(StasisError::PortFailure(message));
+            return Err(
+                crate::application::runtime::provider_retry::provider_http_error(
+                    status.as_u16(),
+                    retry_after,
+                    message,
+                ),
+            );
         }
 
         Ok(parsed)
@@ -414,6 +429,131 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.completion, "real-ish completion");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn reqwest_transport_tags_503_then_returns_200() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for (status, reason, extra, body) in [
+                (
+                    503,
+                    "Service Unavailable",
+                    "",
+                    "{\"error\":{\"message\":\"upstream unavailable\"}}",
+                ),
+                (
+                    200,
+                    "OK",
+                    "",
+                    "{\"choices\":[{\"message\":{\"content\":\"shipped\"}}]}",
+                ),
+            ] {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let gateway = OpenAiHttpGateway::with_transport(
+            ReqwestOpenAiTransport::default(),
+            "sk-local",
+            "local-model",
+        )
+        .with_base_url(format!("http://{addr}/v1"));
+        let err = gateway.complete("ping").await.expect_err("503");
+        let text = err.to_string();
+        assert!(
+            text.contains("stasis.provider retryable status=503"),
+            "{text}"
+        );
+        assert!(text.contains("upstream unavailable"), "{text}");
+        let ok = gateway.complete("ping").await.expect("200");
+        assert_eq!(ok, "shipped");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn reqwest_transport_tags_401_as_permanent_and_429_retry_after() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for (status, reason, extra, body) in [
+                (
+                    401,
+                    "Unauthorized",
+                    "",
+                    "{\"error\":{\"message\":\"bad key\"}}",
+                ),
+                (
+                    429,
+                    "Too Many Requests",
+                    "Retry-After: 2\r\n",
+                    "{\"error\":{\"message\":\"slow down\"}}",
+                ),
+            ] {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let gateway = OpenAiHttpGateway::with_transport(
+            ReqwestOpenAiTransport::default(),
+            "sk-local",
+            "local-model",
+        )
+        .with_base_url(format!("http://{addr}/v1"));
+        let denied = gateway.complete("ping").await.expect_err("401");
+        let denied = denied.to_string();
+        assert!(
+            denied.contains("stasis.provider permanent status=401"),
+            "{denied}"
+        );
+        let limited = gateway.complete("ping").await.expect_err("429");
+        let limited = limited.to_string();
+        assert!(
+            limited.contains("stasis.provider retryable status=429 after_ms=2000"),
+            "{limited}"
+        );
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let closed_addr = closed.local_addr().expect("addr");
+        drop(closed);
+        let gateway = OpenAiHttpGateway::with_transport(
+            ReqwestOpenAiTransport::default(),
+            "sk-local",
+            "local-model",
+        )
+        .with_base_url(format!("http://{closed_addr}/v1"));
+        let transport = gateway.complete("ping").await.expect_err("connect");
+        let transport = transport.to_string();
+        assert!(
+            transport.contains("stasis.provider retryable status=none"),
+            "{transport}"
+        );
     }
 
     #[test]

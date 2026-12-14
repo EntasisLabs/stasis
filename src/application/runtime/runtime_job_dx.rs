@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use tokio::sync::watch;
 
@@ -130,6 +131,7 @@ pub async fn execute_handler(
         services,
         crate::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS,
     );
+    let keeper = LeaseKeeper::start(ctx.clone());
     let outcome = match handler.execute_with_context(job, ctx).await {
         Ok(outcome) => outcome,
         Err(error) => JobExecutionOutcome::RetryableFailure {
@@ -139,7 +141,90 @@ pub async fn execute_handler(
             retry_after_ms: None,
         },
     };
+    keeper.finish().await;
     Ok((outcome, guard))
+}
+
+/// Extends the job lease while the handler is in flight. Drop or cancellation
+/// stops renewal so a dead worker or a cancelled job cannot keep the lease.
+struct LeaseKeeper {
+    stop: Option<watch::Sender<bool>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    ctx: JobContext,
+}
+
+impl LeaseKeeper {
+    fn start(ctx: JobContext) -> Self {
+        let (stop, stop_rx) = watch::channel(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = {
+            let ctx = ctx.clone();
+            Some(tokio::spawn(renew_lease(ctx, stop_rx)))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let task = {
+            let _ = stop_rx;
+            None
+        };
+        Self {
+            stop: Some(stop),
+            task,
+            ctx,
+        }
+    }
+
+    async fn finish(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+        if !*self.ctx.cancellation.borrow() {
+            let _ = self.ctx.heartbeat().await;
+        }
+    }
+}
+
+impl Drop for LeaseKeeper {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn renew_lease(ctx: JobContext, mut stop: watch::Receiver<bool>) {
+    let interval = Duration::from_secs((ctx.lease_seconds() / 3).max(1) as u64);
+    let mut cancel = ctx.cancellation.clone();
+    loop {
+        if *stop.borrow() || *cancel.borrow() {
+            break;
+        }
+        tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    break;
+                }
+            }
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(interval) => {
+                if *stop.borrow() || *cancel.borrow() {
+                    break;
+                }
+                if ctx.heartbeat().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 pub async fn job_was_canceled(

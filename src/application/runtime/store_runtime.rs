@@ -187,7 +187,9 @@ where
             lifecycle_delivery: Arc::new(tokio::sync::Mutex::new(())),
             app_services: Arc::new(crate::application::runtime::service_map::ServiceMap::new()),
             inbox: Arc::new(crate::application::runtime::receive::InboxSources::default()),
-            poison: Arc::new(crate::infrastructure::runtime::in_memory_poison_store::InMemoryPoisonStore::new()),
+            poison: Arc::new(
+                crate::infrastructure::runtime::in_memory_poison_store::InMemoryPoisonStore::new(),
+            ),
         }
     }
 
@@ -320,7 +322,7 @@ where
     ) -> Result<()> {
         use crate::domain::runtime::poison::{PoisonRecord, body_fingerprint};
         let (body_sha256, body_preview) = body_fingerprint(body);
-        let id = self.id_generator.try_next_id("poison")?;
+        let id = self.id_generator.allocate("poison").await?;
         self.poison
             .insert(PoisonRecord {
                 id,
@@ -896,7 +898,11 @@ where
                 continue;
             }
 
-            let id = self.id_generator.try_next_id(&definition.id)?.to_string();
+            let id = self
+                .id_generator
+                .allocate(&definition.id)
+                .await?
+                .to_string();
 
             let scheduled_at = now + Duration::seconds(definition.jitter_seconds.max(0));
 

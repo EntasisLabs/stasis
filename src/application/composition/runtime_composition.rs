@@ -253,7 +253,7 @@ impl RuntimeFactory {
         database: String,
         auth: Option<SurrealAuth>,
         clock: Arc<dyn Clock>,
-        id_generator: Arc<dyn IdGenerator>,
+        id_generator: Option<Arc<dyn IdGenerator>>,
     ) -> Result<RuntimeComposition> {
         #[cfg(all(target_arch = "wasm32", not(feature = "surreal-native")))]
         {
@@ -285,6 +285,12 @@ impl RuntimeFactory {
 
         SurrealIdentityMemoryStore::ensure_schema_for_db(&db).await?;
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let id_generator = id_generator
+            .unwrap_or_else(|| crate::infrastructure::runtime::surreal_ids::arc(db.clone()));
+        #[cfg(target_arch = "wasm32")]
+        let id_generator = id_generator.unwrap_or_else(Self::default_id_generator);
+
         Ok(RuntimeComposition::Surreal(
             SurrealRuntime::with_dependencies(db, clock, id_generator),
         ))
@@ -294,22 +300,37 @@ impl RuntimeFactory {
         Self::build_with(config, None, None).await
     }
 
-    /// Build a runtime. `None` clock and id generator use [`SystemClock`] and a
-    /// fresh [`AtomicIdGenerator`] starting at 1, matching [`InMemoryRuntime::new`].
+    /// Build a runtime. `None` clock uses [`SystemClock`]. `None` id generator
+    /// uses [`AtomicIdGenerator`] starting at 1 for memory, a persisted counter
+    /// for file-backed SQLite and native Surreal, and the same atomic counter
+    /// for in-memory SQLite (`:memory:`).
     pub async fn build_with(
         config: RuntimeBackend,
         clock: Option<Arc<dyn Clock>>,
         id_generator: Option<Arc<dyn IdGenerator>>,
     ) -> Result<RuntimeComposition> {
         let clock = clock.unwrap_or_else(Self::default_clock);
-        let id_generator = id_generator.unwrap_or_else(Self::default_id_generator);
         match config {
-            RuntimeBackend::InMemory => Ok(RuntimeComposition::InMemory(
-                InMemoryRuntime::with_dependencies(clock, id_generator),
-            )),
+            RuntimeBackend::InMemory => {
+                let id_generator = id_generator.unwrap_or_else(Self::default_id_generator);
+                Ok(RuntimeComposition::InMemory(
+                    InMemoryRuntime::with_dependencies(clock, id_generator),
+                ))
+            }
             #[cfg(feature = "sqlite")]
             RuntimeBackend::Sqlite { path } => {
                 let session = crate::infrastructure::sqlite::session::SqliteSession::open(&path)?;
+                let id_generator = if path == ":memory:" {
+                    id_generator.unwrap_or_else(Self::default_id_generator)
+                } else {
+                    id_generator.unwrap_or_else(|| {
+                        Arc::new(
+                            crate::infrastructure::sqlite::durable_ids::DurableIds::native(
+                                session.clone(),
+                            ),
+                        ) as Arc<dyn IdGenerator>
+                    })
+                };
                 let runtime = SqliteRuntime::with_dependencies(session, clock, id_generator);
                 runtime.job_store.validate()?;
                 Ok(RuntimeComposition::Sqlite(runtime))

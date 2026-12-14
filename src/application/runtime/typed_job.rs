@@ -302,7 +302,7 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
 
     pub async fn send(self) -> Result<String> {
         let payload_ref = encode_typed_payload(&self.payload)?;
-        let id = self.id_generator.try_next_id("job")?;
+        let id = self.id_generator.allocate("job").await?;
         let now = self.clock.now();
         let scheduled_at = match self.schedule {
             Schedule::Immediate => now,

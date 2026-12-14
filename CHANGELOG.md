@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Provider retries.** A prompt or tool-loop job treats HTTP 429 and 5xx, and a connection failure, as a retryable attempt. The job's `max_attempts`, backoff, and `Retry-After` still apply. A 4xx other than 429, a policy violation, and any error that does not name a transient HTTP status stay fatal. The OpenAI-compatible HTTP transport keeps the status on the error when the body only has `error.message`.
+- **Job lease renewal.** While a handler is running, the worker extends that job's lease at one third of the lease (at least one second) and once more before commit. Renewal stops when the handler is dropped, the job is cancelled, or the execution grant is no longer valid, so a stale owner cannot commit. This is the job lease, not a cluster-node heartbeat. `process_once` still returns `Ok` when the commit is stale; the persisted job is the authority. Wasm builds do not renew in the background.
+- **Durable producer ids.** `RuntimeSdk::sqlite_file` and native Surreal (`RuntimeFactory` / `RuntimeSdk::surreal_kv`) allocate `{prefix}-{n}` from the database, including after a process restart. SQLite raises `runtime_id_alloc` to the highest existing numeric suffix before issuing the next id, so a file written by the old in-memory counter is not reused. An explicit `with_id_generator`, in-memory runtimes, `:memory:` SQLite, and `stasis-sim`'s `AtomicIdGenerator::new(1)` are unchanged. SurrealKV allows one open process at a time. Wasm Surreal still uses the process-local counter.
+
 ### Added
 
 - **`stasis-sim` job-state spec.** Each simulated step has to land in the set of states allowed by `stasis-sim/src/model.rs` (lifecycle, leases, fencing, retries, schedules, waits and signals, cancellation, idempotency). The check runs in the fixed pull-request seeds and the nightly seed set. `STASIS_SIM_PLANT=1` distorts one observation so the check fails; it is off unless that variable is set. A lost commit or crash, when a fault flag is on, stays in the allowed set.

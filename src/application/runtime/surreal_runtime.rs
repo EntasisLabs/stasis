@@ -6,6 +6,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 
 use crate::application::runtime::store_runtime::StoreRuntime;
+#[cfg(target_arch = "wasm32")]
 use crate::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use crate::infrastructure::runtime::noop_runtime_metrics::NoopRuntimeMetrics;
 use crate::infrastructure::runtime::surreal_durable_wait_store::SurrealDurableWaitStore;
@@ -51,10 +52,15 @@ impl
     >
 {
     pub fn new(db: Surreal<Any>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ids = crate::infrastructure::runtime::surreal_ids::arc(db.clone());
+        #[cfg(target_arch = "wasm32")]
+        let ids = Arc::new(AtomicIdGenerator::new(1))
+            as Arc<dyn crate::ports::outbound::runtime::id_generator::IdGenerator>;
         Self::with_dependencies_and_telemetry(
             db,
             Arc::new(SystemClock),
-            Arc::new(AtomicIdGenerator::new(1)),
+            ids,
             Arc::new(NoopRuntimeMetrics),
             Arc::new(NoopRuntimeTracing),
         )
