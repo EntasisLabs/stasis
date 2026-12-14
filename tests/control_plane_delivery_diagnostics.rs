@@ -13,15 +13,25 @@ use stasis::domain::runtime::delivery_endpoint::{
     DeliveryEndpoint, DeliveryProtocol, NewDeliveryEndpoint,
 };
 use stasis::domain::runtime::job::{BackoffPolicy, NewJob};
-use stasis::domain::runtime::outbox::{OutboxEvent, OutboxPublishPolicy, OutboxStatus};
+use stasis::domain::runtime::outbox::OutboxEvent;
+#[cfg(feature = "surreal-native")]
+use stasis::domain::runtime::outbox::{OutboxPublishPolicy, OutboxStatus};
+#[cfg(feature = "surreal-native")]
 use stasis::infrastructure::runtime::composite_control_plane_store::CompositeControlPlaneStore;
+#[cfg(feature = "surreal-native")]
 use stasis::infrastructure::runtime::endpoint_routing_event_publisher::EndpointRoutingEventPublisher;
+#[cfg(feature = "surreal-native")]
 use stasis::infrastructure::runtime::surreal_cluster_node_store::SurrealClusterNodeStore;
+#[cfg(feature = "surreal-native")]
 use stasis::infrastructure::runtime::surreal_delivery_endpoint_store::SurrealDeliveryEndpointStore;
+#[cfg(feature = "surreal-native")]
 use stasis::infrastructure::runtime::surreal_endpoint_delivery_status_store::SurrealEndpointDeliveryStatusStore;
+#[cfg(feature = "surreal-native")]
 use stasis::ports::outbound::runtime::delivery_endpoint_store::DeliveryEndpointStore;
 use stasis::ports::outbound::runtime::endpoint_transport_publisher::EndpointTransportPublisher;
+#[cfg(feature = "surreal-native")]
 use stasis::ports::outbound::runtime::outbox_store::OutboxStore;
+#[cfg(feature = "surreal-native")]
 use stasis::sdk::control_plane_sdk::ControlPlaneSdk;
 
 #[derive(Clone)]
@@ -122,6 +132,7 @@ impl EndpointTransportPublisher for FailAlwaysTransport {
     }
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_runtime_persists_endpoint_delivery_status_and_control_plane_queries_it() {
     let now = Utc::now();
@@ -255,6 +266,7 @@ async fn surreal_runtime_persists_endpoint_delivery_status_and_control_plane_que
     assert!(!read_model_rows[0].unhealthy);
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_runtime_records_retry_backoff_then_recovery_for_endpoint_delivery() {
     let now = Utc::now();
@@ -420,6 +432,7 @@ async fn surreal_runtime_records_retry_backoff_then_recovery_for_endpoint_delive
     assert_eq!(read_model_rows[0].failure_count, 1);
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_runtime_marks_outbox_failed_after_max_publish_attempts() {
     let now = Utc::now();

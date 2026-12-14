@@ -20,10 +20,18 @@ Use it for things like:
 ## Installation
 
 ```bash
+# Slim kernel (in-memory jobs). This is the default.
 cargo add stasis-rs
+
+# The 0.16 host graph: SQLite, SurrealDB, dashboard, Grapheme, Locus, and HTTP.
+cargo add stasis-rs --features full
 ```
 
-The crate is published as `stasis-rs` 0.16.0 and imported as `stasis`. Requires Rust 1.94+.
+```toml
+stasis-rs = { version = "0.17", features = ["full"] }
+```
+
+The crate is published as `stasis-rs` 0.17.0 and imported as `stasis`. Requires Rust 1.94+. `native` is an alias of `full`, so existing `features = ["native"]` manifests keep the same graph.
 
 ## Quick start
 
@@ -56,7 +64,7 @@ impl JobConsumer<SendWelcomeEmail> for SendWelcomeEmailHandler {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let stasis = RuntimeSdk::sqlite_file("./stasis.sqlite").await?;
+    let stasis = RuntimeSdk::in_memory().await?;
     stasis.register_consumer(SendWelcomeEmailHandler)?;
 
     stasis
@@ -69,7 +77,7 @@ async fn main() -> Result<()> {
 }
 ```
 
-The job is written to `stasis.sqlite` before `send()` returns, so it survives a crash or restart. Add `serde` and `tokio` to your dependencies. `#[stasis::async_trait]` comes from this crate.
+The example uses the in-memory store, which is always compiled. For a file that survives a restart, enable `sqlite` or `full` and call `RuntimeSdk::sqlite_file("./stasis.sqlite")`. The job is written before `send()` returns. Add `serde` and `tokio` to your dependencies. `#[stasis::async_trait]` comes from this crate.
 
 ## Usage
 
@@ -543,12 +551,12 @@ The same steps are still available one call at a time: `recover_stale`, `materia
 
 | Backend | Constructor | Feature |
 | --- | --- | --- |
-| SQLite file | `RuntimeSdk::sqlite_file("./stasis.sqlite")` | `sqlite` (default) |
-| SQLite in memory | `RuntimeSdk::sqlite_memory()` | `sqlite` (default) |
-| SurrealDB embedded (SurrealKV) | `RuntimeSdk::surreal_kv(path, ns, db)` | `surreal-native` (default) |
+| SQLite file | `RuntimeSdk::sqlite_file("./stasis.sqlite")` | `sqlite` (included in `full`) |
+| SQLite in memory | `RuntimeSdk::sqlite_memory()` | `sqlite` (included in `full`) |
+| SurrealDB embedded (SurrealKV) | `RuntimeSdk::surreal_kv(path, ns, db)` | `surreal-native` (included in `full`) |
 | SurrealDB remote | `RuntimeSdk::surreal_ws(endpoint, ns, db)` | `surreal-ws` |
-| In memory | `RuntimeSdk::in_memory()` | always |
-| Cloudflare Durable Objects | see [the Workers example](examples/cloudflare-durable-object) | `--no-default-features` on `wasm32` |
+| In memory | `RuntimeSdk::in_memory()` | always (default) |
+| Cloudflare Durable Objects | see [the Workers example](examples/cloudflare-durable-object) | default features on `wasm32` |
 
 Every backend runs the same job engine, so code written against one runs on the others. For full control over wiring, start from `StasisRuntimeBuilder::new(RuntimeBackend::...)`.
 
@@ -558,8 +566,8 @@ Handlers publish typed events with `ctx.publish(event)`. Events are stored in an
 
 | Transport | Feature |
 | --- | --- |
-| HTTP webhook | default |
-| TCP | default |
+| HTTP webhook | `http-client` (included in `full`, `transport-http`, `llm-genai`, `dashboard`) |
+| TCP | native targets |
 | Kafka | `transport-kafka` |
 | RabbitMQ | `transport-rabbitmq` |
 
@@ -614,7 +622,7 @@ use stasis::prelude::*;
 
 # async fn demo() -> Result<()> {
 let stasis = RuntimeSdk::from_builder(
-    StasisRuntimeBuilder::new(RuntimeBackend::sqlite_file("./stasis.sqlite")).with_ai(),
+    StasisRuntimeBuilder::new(RuntimeBackend::InMemory).with_ai(),
 )
 .await?;
 
@@ -648,20 +656,30 @@ The `ai` feature turns those handlers on for every `StasisRuntimeBuilder::new`. 
 
 ## Feature flags
 
+Default features are empty. `cargo add stasis-rs` builds the in-memory kernel.
+
 | Feature | What it adds |
 | --- | --- |
-| `native` (default) | `sqlite`, `surreal-native`, `dashboard`, `llm-genai`, `grapheme-host`, `env-fs` |
-| `ai` | Registers prompt, tool-loop, agent, memory, orchestration, and workflow handlers from `StasisRuntimeBuilder::new` |
-| `sqlite` | SQLite storage |
-| `surreal-native` / `surreal-ws` | SurrealDB embedded and remote / remote only |
-| `dashboard` | The `stasis_dashboard` binary |
+| `full` | The 0.16 host graph: `dashboard`, `surreal-native`, `sqlite`, `llm-genai`, `grapheme-host`, `env-fs`, `locus`, `locus-http`, `transport-http` |
+| `native` | Alias of `full`. `stasisd` and existing manifests keep working |
+| `ai` | Registers prompt, tool-loop, agent, memory, orchestration, and workflow handlers from `StasisRuntimeBuilder::new`. Does not link Locus; enable `locus` for those adapters |
+| `sqlite` | SQLite job storage (rusqlite). Locus-on-SQLite is the `locus` feature |
+| `surreal` / `surreal-native` / `surreal-ws` | SurrealDB adapters / embedded engines / remote WebSocket only |
+| `dashboard` | Axum dashboard. In-memory backend unless you also enable `sqlite` or `surreal-native` |
 | `dashboard-embedded` | `add_dashboard_with` for mounting the dashboard in your Axum router |
-| `llm-genai` / `llm-openai-http` | LLM jobs through `genai` / any OpenAI-compatible HTTP API (works on wasm) |
+| `http-client` | `reqwest` for webhooks and the cluster forwarder (rustls on native, `fetch` on wasm32) |
+| `http-wasm` | Alias of `http-client` |
+| `transport-http` | Native HTTP receive listener (axum) plus `http-client` |
+| `llm-genai` / `llm-openai-http` | LLM jobs through `genai` / any OpenAI-compatible HTTP API (wasm-safe). Both enable `http-client` |
+| `locus` | Locus memory (`locus-core-rs`, `locus-sdk`, and on native the SQLite adapter) |
+| `locus-http` | `system1_endpoint` via locus-sdk `HttpSystem1` (included in `full`) |
+| `locus-persist` | Browser and remote Locus storage (`locus-surreal-adapter`) |
 | `grapheme` / `grapheme-host` | Grapheme workflows in-process (wasm-safe) / with the native host SDK |
+| `env-fs` | `.env` files via dotenvy |
 | `transport-kafka`, `transport-rabbitmq` | Kafka and RabbitMQ delivery |
 | `otel` | OpenTelemetry export |
 
-For a small build, use `default-features = false` and add only what you need. `--no-default-features` is also the `wasm32` profile.
+`stasis-rs = { version = "0.17", features = ["full"] }` restores the 0.16 default graph. `--no-default-features` is the same as the default, including on `wasm32`. Do not enable `native`, `full`, `surreal-native`, or `grapheme-host` on `wasm32`.
 
 ## How Stasis is tested
 

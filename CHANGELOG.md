@@ -7,10 +7,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-14
+
 ### Added
 
+- **Receive endpoints, services, and one-commit admit (ADR-0013, #44).** `JobStore::admit_inbound` writes the inbound receipt and the job in one transaction. `StasisRuntimeBuilder::receive_endpoint` and `.consumer().from(...)` register a typed consumer when the runtime is built. A second handler for the same job type is an error. `with_service` / `ctx.service::<T>()` is the handler's dependency map. In-memory and RabbitMQ listeners ack only after that commit. Poison bodies are rejected without requeue.
+- **HTTP receive, poison records, and `requires` (ADR-0014, #45).** Feature `transport-http` (native only) exposes `RuntimeSdk::http_router`. Mount it, or set `listen` and let `serve_inbox` bind it. The response is `202` with the job id only after admit. `Idempotency-Key` is required. A duplicate key returns the same job id. A bad request is 4xx and is not admitted. A store or capacity failure is `503` with `Retry-After`. `requires::<T>()` fails `build` when that service was not registered. A poison rejection also writes a capped poison row. `list_poison_records` reads it. The dashboard shows it at `/inspect/poison`.
+- **Durable `ctx.step` (ADR-0015, #46).** `ctx.step(name, |step| async move { ... })` stores a successful result under the job id, generation, and step name. A later entry, including after `wait_for`, a retry, or a crash, returns the stored value and does not run the closure. `step.key()` is stable across that re-run so a provider can use it as an idempotency key. A closure error stores nothing. The same step name twice in one attempt is fatal. Succeeded and canceled jobs drop step rows. A dead-lettered job keeps them. `replay_dead_letter_resetting_steps` drops them and changes the provider key. This is not an event-sourced replay: the handler still starts from the top and substitutes by name.
 - **`stasis-sim` job-state spec.** Each simulated step has to land in the set of states allowed by `stasis-sim/src/model.rs` (lifecycle, leases, fencing, retries, schedules, waits and signals, cancellation, idempotency). The check runs in the fixed pull-request seeds and the nightly seed set. `STASIS_SIM_PLANT=1` distorts one observation so the check fails; it is off unless that variable is set. A lost commit or crash, when a fault flag is on, stays in the allowed set.
 - **`stasis-sim` faults.** `FaultPlan` injects seeded SQL faults (error before commit, commit-then-lost-ack, latency, timeout), worker crashes that rebuild on the same store, a lossy outbox (drop, duplicate, reorder, delay), a scripted tool-loop LLM, and forward clock jumps or stalls. `SqliteSession` takes an optional `SqlFaultHook` that stays unset in production. New checks live in `stasis-sim`'s `oracles` module: no lost job, no double success, monotonic attempts, one live lease holder per fence, outbox delivery, and idempotency under lost acks. Each check has a planted bug that is off unless a test turns it on. A failure names the seed and the invariant. The fixed PR seeds and the nightly seed set both run the faults. The spec model still runs after every step.
+
+### Changed
+
+- **Breaking: default features are empty.** `default = []`. The 0.16 `native` bundle is the new `full` feature. `native = ["full"]`, so `features = ["native"]` and `stasisd` keep the previous graph.
+- **Breaking: `http-client` gates `reqwest`.** Webhook delivery and the cluster HTTP forwarder compile only when `http-client` is on. `transport-http`, `llm-openai-http`, `llm-genai`, and `dashboard` enable it. `http-wasm` is an alias of `http-client`. Default endpoint routing attaches the webhook transport only when that client is compiled in.
+- **Breaking: `locus` gates Locus memory.** `locus-core-rs` and `locus-sdk` are optional. `full` enables `locus`, `locus-sdk/genai-provider`, and `locus-http` (`system1_endpoint`). `locus-persist` enables `locus`. The `ai` feature does not pull Locus.
+- **Breaking: `dashboard` no longer forces stores.** It no longer enables `grapheme-host`, `surreal-native`, `sqlite`, or `env-fs`. The default dashboard backend is in-memory. `STASIS_DASHBOARD_RUNTIME_BACKEND=sqlite` or a Surreal backend needs that feature; otherwise the process logs a line and stays in memory.
+- **Security floors moved behind the features that pull those crates.** `portable-floors` (`crossbeam-epoch`, `chacha20`) is on `surreal` and `grapheme`. `tls-floors` (`rustls`, `rustls-webpki`, `webpki-roots`, `webpki-root-certs`, `h2`) is on `dashboard`, `transport-http`, `llm-genai`, and, through `native-floors`, on `surreal-native` and `grapheme-host`. `native-floors` also pins `ammonia`, `ctutils`, and both `spin` lines. The direct `quinn-proto` pin is gone: the `full` graph does not depend on it. The unused `regex` dependency is gone.
+- `stasis-rs`, `stasis-rs-macros`, and npm `stasis-wasm` are **0.17.0**. `rust-version` stays **1.94**. SurrealDB stays **4.1.0**. `stasis-wasm` enables the new `locus` feature so browser memory keeps compiling.
+
+### Migration
+
+```toml
+# 0.16 default graph
+stasis-rs = { version = "0.17", features = ["full"] }
+# equivalent:
+# stasis-rs = { version = "0.17", features = ["native"] }
+```
+
+| Need | Feature |
+| --- | --- |
+| Nothing extra (in-memory kernel, wasm32) | default |
+| Previous `cargo add stasis-rs` | `full` or `native` |
+| SQLite jobs | `sqlite` |
+| Embedded SurrealDB | `surreal-native` |
+| Remote SurrealDB | `surreal-ws` |
+| Dashboard UI | `dashboard` (add `sqlite` or `surreal-native` for those backends) |
+| Outbound HTTP (webhooks, cluster forward, OpenAI HTTP) | `http-client` |
+| HTTP receive listener | `transport-http` |
+| `genai` chat | `llm-genai` |
+| OpenAI-compatible HTTP chat, including wasm | `llm-openai-http` |
+| Locus memory | `locus` |
+| `system1_endpoint` | `locus-http` (in `full`) |
+| Browser / remote Locus store | `locus-persist` |
+| Grapheme guest / native host | `grapheme` / `grapheme-host` |
+| `.env` files | `env-fs` |
+| RabbitMQ / Kafka | `transport-rabbitmq` / `transport-kafka` |
+| OpenTelemetry | `otel` |
+
+`with_locus_memory()` returns an error when `locus` is off. `STASIS_DASHBOARD_LOCUS_MEMORY` is ignored in that build and the process logs why.
+
+### Security
+
+- Floors that remain active under `full`: `tokio` 1.54.1, `rustls` 0.23.46, `rustls-webpki` 0.103.16, `webpki-roots` 1.0.10, `webpki-root-certs` 1.0.11, `h2` 0.4.16, `ammonia` 4.2.4, `crossbeam-epoch` 0.9.20, `ctutils` 0.4.4, `chacha20` 0.10.2, `spin` 0.9.9 / 0.10.1, and `rkyv` 0.8.17 / `enumset` 1.1.13 with `grapheme-full`.
+- `quinn-proto` is no longer a direct dependency. Confirm with `cargo tree -e normal,build -p stasis-rs --features full` that it is absent and that the crates above are not below those floors.
 
 ## [0.16.0] - 2026-12-11
 

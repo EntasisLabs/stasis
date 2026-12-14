@@ -35,9 +35,9 @@
 #![allow(clippy::double_must_use)]
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
-#[cfg(all(target_arch = "wasm32", feature = "native"))]
+#[cfg(all(target_arch = "wasm32", any(feature = "native", feature = "full")))]
 compile_error!(
-    "the `native` feature (default) is not supported on wasm32; build with `--no-default-features`"
+    "`native` and `full` are not supported on wasm32; build with the default features (or `--no-default-features`) and enable only wasm-safe features"
 );
 
 #[cfg(all(target_arch = "wasm32", feature = "surreal-native"))]
@@ -151,9 +151,9 @@ pub mod runtime_prelude_ext {
     };
     pub use crate::infrastructure::runtime::composite_control_plane_store::CompositeControlPlaneStore;
     pub use crate::infrastructure::runtime::endpoint_routing_event_publisher::EndpointRoutingEventPublisher;
-    #[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+    #[cfg(feature = "http-client")]
     pub use crate::infrastructure::runtime::http_cluster_command_forwarder::HttpClusterCommandForwarder;
-    #[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+    #[cfg(feature = "http-client")]
     pub use crate::infrastructure::runtime::http_webhook_event_publisher::{
         HttpWebhookEventPublisher, HttpWebhookTransportPublisher,
     };
@@ -192,9 +192,13 @@ pub mod memory_prelude {
 
 /// Extended memory imports including concrete Locus adapters and context reader/writer traits.
 pub mod memory_prelude_ext {
+    #[cfg(feature = "locus")]
     pub use crate::infrastructure::memory::locus_context_reader::LocusContextReader;
+    #[cfg(feature = "locus")]
     pub use crate::infrastructure::memory::locus_context_writer::LocusContextWriter;
+    #[cfg(feature = "locus")]
     pub use crate::infrastructure::memory::locus_memory_operations::LocusMemoryOperations;
+    #[cfg(feature = "locus")]
     pub use crate::infrastructure::memory::locus_node_store_factory::{
         LocusMemoryStore, LocusNodeStoreFactory,
     };

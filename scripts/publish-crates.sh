@@ -54,13 +54,8 @@ if [[ "$MODE" == "execute" && "${CONFIRM_PUBLISH:-}" != "yes" ]]; then
 	exit 1
 fi
 
-# Macros 0.1.0 is already on crates.io. Dry-run is still useful; never re-upload 0.1.0.
-if [[ "$MODE" == "dry-run" ]]; then
-	publish_crate stasis-rs-macros
-else
-	echo "==> skipping stasis-rs-macros (0.1.0 already published; bump first if macros changed)"
-fi
-
+# 0.17.0: macros publish first. 0.1.0 is already on crates.io and must not be re-uploaded.
+publish_crate stasis-rs-macros
 publish_crate stasis-rs
 
 echo "==> done ($MODE)"

@@ -6,7 +6,7 @@ use locus_sdk::domain::evict::{
     InboundReferencesPreview as LocusInboundReferencesPreview, MemoryEvictMode as LocusEvictMode,
     MemoryEvictRecord as LocusEvictRecord, MemoryEvictRequest as LocusEvictRequest,
 };
-#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "locus-http"))]
 use locus_sdk::prelude::HttpSystem1;
 use locus_sdk::prelude::{
     AiProviderRegistry, MemoryAggregateRequest as LocusAggregateRequest, MemoryAggregateService,
@@ -214,7 +214,7 @@ fn reflex_service(request: &MemoryReflexRequest) -> Result<MemoryReflexService> 
     })
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "locus-http"))]
 fn http_reflex_service(
     endpoint: &str,
     request: &MemoryReflexRequest,
@@ -239,13 +239,13 @@ fn http_reflex_service(
     Ok(MemoryReflexService::new(Arc::new(http)))
 }
 
-#[cfg(not(all(not(target_arch = "wasm32"), feature = "native")))]
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "locus-http")))]
 fn http_reflex_service(
     _endpoint: &str,
     _request: &MemoryReflexRequest,
 ) -> Result<MemoryReflexService> {
     Err(StasisError::PortFailure(
-        "locus reflex system1_endpoint requires the native feature. Pass system1_response to apply a finished forward pass, or omit the endpoint to use the offline heuristic decider.".to_string(),
+        "locus reflex system1_endpoint requires the `locus-http` feature. Pass system1_response to apply a finished forward pass, or omit the endpoint to use the offline heuristic decider.".to_string(),
     ))
 }
 

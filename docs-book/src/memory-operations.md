@@ -530,7 +530,7 @@ Stasis `.with_locus_memory()` syncs the semantic tag index on ingest. Use `has_t
 
 Turns one stimulus into a bus envelope. The handler does not recall, find, persist, or explain. Runnable hints are present only when `kind` is `dispatch`. The host publishes `topic` (`locus.memory.recall`, `locus.memory.persist`, `locus.memory.escalate`, and the other `locus.memory.*` names) on its own bus.
 
-The default decider is the offline heuristic. Pass `system1Response` (a Laya / sys1 / Jev `POST /v1/systemone` body) to apply a forward pass the host already ran. On the `native` feature, `system1Endpoint` posts the same catalog to that server. A supplied `system1Response` wins over the endpoint.
+The default decider is the offline heuristic. Pass `system1Response` (a Laya / sys1 / Jev `POST /v1/systemone` body) to apply a forward pass the host already ran. On the `locus-http` feature (included in `full`), `system1Endpoint` posts the same catalog to that server. A supplied `system1Response` wins over the endpoint.
 
 ### Job payload highlights
 
@@ -539,7 +539,7 @@ The default decider is the offline heuristic. Pass `system1Response` (a Laya / s
 | `text` | required | Stimulus text. Blank text returns `kind=ignore`, `gate=blank_stimulus` |
 | `role` | omitted | Optional speaker role copied onto a persist hint |
 | `policy` | locus defaults | `minChoiceConfidence` 0.55, `minSalience` 0.34, `readFloor` / `writeFloor` 0.45, `escalateAt` 0.70, `pageLimit` 8 |
-| `system1Endpoint` | omitted | Laya-compatible base URL. Native feature only |
+| `system1Endpoint` | omitted | Laya-compatible base URL. Requires `locus-http` |
 | `system1Response` | omitted | Finished `/v1/systemone` body. The decider is not called |
 
 ### Response highlights

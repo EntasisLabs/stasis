@@ -20,7 +20,7 @@ Native SQLite is a durable alternative to SurrealDB for single-process Stasis ru
 
 ## Selection
 
-The `sqlite` cargo feature is included in `native` and `dashboard`. It is not enabled for `wasm32`.
+The `sqlite` cargo feature is included in `full` (and the `native` alias). `dashboard` does not enable it. It is not enabled for `wasm32`.
 
 ```rust
 use stasis::prelude::*;

@@ -98,9 +98,17 @@ async fn sdk(name: &str) -> RuntimeSdk {
     if name == "memory" {
         RuntimeSdk::in_memory().await.expect("memory sdk")
     } else {
-        RuntimeSdk::surreal_mem("stasis", name)
-            .await
-            .expect("surreal sdk")
+        #[cfg(feature = "surreal-native")]
+        {
+            return RuntimeSdk::surreal_mem("stasis", name)
+                .await
+                .expect("surreal sdk");
+        }
+        #[cfg(not(feature = "surreal-native"))]
+        {
+            let _ = name;
+            unreachable!("surreal backend requires the surreal-native feature");
+        }
     }
 }
 
@@ -309,6 +317,7 @@ async fn memory_declaration_defaults_apply_until_overridden() {
     declaration_defaults_apply_until_overridden("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_declaration_defaults_apply_until_overridden() {
     declaration_defaults_apply_until_overridden("decl_defaults").await;
@@ -319,6 +328,7 @@ async fn memory_success_continuation_runs_with_parent_output() {
     success_continuation_runs_with_parent_output("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_success_continuation_runs_with_parent_output() {
     success_continuation_runs_with_parent_output("cont_success").await;
@@ -329,6 +339,7 @@ async fn memory_failed_trigger_skips_success_continuation() {
     failed_trigger_skips_success_continuation("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_failed_trigger_skips_success_continuation() {
     failed_trigger_skips_success_continuation("cont_fail").await;
@@ -339,6 +350,7 @@ async fn memory_cancel_and_already_terminal_materialize() {
     cancel_and_already_terminal_materialize("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_cancel_and_already_terminal_materialize() {
     cancel_and_already_terminal_materialize("cont_cancel").await;
@@ -349,6 +361,7 @@ async fn memory_in_job_continue_with_uses_child_declaration() {
     in_job_continue_with_uses_child_declaration("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_in_job_continue_with_uses_child_declaration() {
     in_job_continue_with_uses_child_declaration("cont_in_job").await;

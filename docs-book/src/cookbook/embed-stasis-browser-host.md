@@ -27,7 +27,7 @@ This is **Story B** (Stasis *is* Wasm). Grapheme Stage B (Stasis *hosts* Wasm ar
 ### 1. Depend on the slim profile
 
 ```toml
-stasis-rs = { version = "0.16", default-features = false }
+stasis-rs = { version = "0.17", default-features = false }
 # optional:
 # features = ["llm-openai-http"]   # fetch → OpenAI-spec /v1/chat/completions
 # features = ["grapheme"]          # handlers + grapheme-wasm 0.12.0 in-guest engine
@@ -41,7 +41,7 @@ rustup target add wasm32-unknown-unknown
 cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features
 ```
 
-Do not enable `native` on wasm32 — the crate `compile_error`s.
+Do not enable `native` or `full` on wasm32 — the crate `compile_error`s. Default features are already empty.
 
 ### 2. In-memory runtime + mock or HTTP LLM
 
