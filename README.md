@@ -31,7 +31,7 @@ cargo add stasis-rs --features full
 stasis-rs = { version = "0.17", features = ["full"] }
 ```
 
-The crate is published as `stasis-rs` 0.17.0 and imported as `stasis`. Requires Rust 1.94+. `native` is an alias of `full`, so existing `features = ["native"]` manifests keep the same graph.
+The crate is published as `stasis-rs` 0.17.1 and imported as `stasis`. Requires Rust 1.94+. `native` is an alias of `full`, so existing `features = ["native"]` manifests keep the same graph.
 
 ## Quick start
 

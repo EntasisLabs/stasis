@@ -9,6 +9,6 @@
 - Verified Against:
   - CHANGELOG.md
 
-The release notes live at the repository root. The 0.17.0 section is the one that matches this book.
+The release notes live at the repository root. The 0.17.1 section is the current patch on the 0.17 runtime this book describes.
 
 {{#include ../../CHANGELOG.md}}
