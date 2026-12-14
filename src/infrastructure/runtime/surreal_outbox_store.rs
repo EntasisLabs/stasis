@@ -1,10 +1,12 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
 
 use crate::domain::errors::{Result, StasisError};
-use crate::domain::runtime::outbox::{OutboxEvent, OutboxStatus, RuntimeEvent, RuntimeEventType};
+use crate::domain::runtime::outbox::{
+    OutboxClaim, OutboxEvent, OutboxStatus, RuntimeEvent, RuntimeEventType, outbox_claim_open,
+};
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
 use crate::ports::outbound::runtime::outbox_store::OutboxStore;
 
@@ -54,6 +56,12 @@ pub(crate) struct OutboxRecord {
     retrieval_path: Option<String>,
     occurred_at: DateTime<Utc>,
     message: Option<String>,
+    #[serde(default)]
+    claimed_by: Option<String>,
+    #[serde(default)]
+    claim_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    claim_token: u64,
 }
 
 impl From<OutboxEvent> for OutboxRecord {
@@ -106,6 +114,9 @@ impl From<OutboxEvent> for OutboxRecord {
             retrieval_path: value.event.retrieval_path,
             occurred_at: value.event.occurred_at,
             message: value.event.message,
+            claimed_by: value.claimed_by,
+            claim_expires_at: value.claim_expires_at,
+            claim_token: value.claim_token,
         }
     }
 }
@@ -145,6 +156,9 @@ impl TryFrom<OutboxRecord> for OutboxEvent {
             published_at: value.published_at,
             next_attempt_at: value.next_attempt_at,
             last_publish_error: value.last_publish_error,
+            claimed_by: value.claimed_by,
+            claim_expires_at: value.claim_expires_at,
+            claim_token: value.claim_token,
             event: RuntimeEvent {
                 event_type,
                 job_id: value.job_id,
@@ -237,6 +251,68 @@ impl OutboxStore for SurrealOutboxStore {
         events.sort_by_key(|evt| evt.next_attempt_at.unwrap_or(evt.event.occurred_at));
         events.truncate(limit);
         Ok(events)
+    }
+
+    async fn claim_pending(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+        lease_seconds: i64,
+        limit: usize,
+    ) -> Result<Vec<OutboxClaim>> {
+        let pending = self.list_pending(limit).await?;
+        let expiry = now + Duration::seconds(lease_seconds.max(0));
+        let mut claims = Vec::new();
+        for event in pending {
+            if !outbox_claim_open(&event, now) {
+                continue;
+            }
+            let seen = event.claim_token;
+            let next = seen.saturating_add(1);
+            let mut response = self
+                .db
+                .query("UPDATE type::record($table, $id) SET claimed_by = $worker, claim_expires_at = $expiry, claim_token = $next WHERE status = 'pending' AND (claim_token ?? 0) = $seen AND (claim_expires_at = NONE OR claim_expires_at <= $now OR claimed_by = NONE) RETURN AFTER")
+                .bind(("table", self.table.clone()))
+                .bind(("id", event.event_id.clone()))
+                .bind(("worker", worker_id.to_string()))
+                .bind(("expiry", expiry))
+                .bind(("next", next))
+                .bind(("seen", seen))
+                .bind(("now", now))
+                .await
+                .map_err(|e| Self::port_err("claim outbox event", e))?;
+            let rows: Vec<OutboxRecord> = response
+                .take(0)
+                .map_err(|e| Self::port_err("decode claimed outbox event", e))?;
+            if let Some(row) = rows.into_iter().next() {
+                let claimed = OutboxEvent::try_from(row)?;
+                let token = claimed.claim_token;
+                claims.push(OutboxClaim {
+                    event: claimed,
+                    claim_token: token,
+                });
+            }
+        }
+        Ok(claims)
+    }
+
+    async fn settle(&self, event: OutboxEvent, claim_token: u64) -> Result<bool> {
+        let mut event = event;
+        event.claim_token = claim_token;
+        let record: OutboxRecord = event.into();
+        let mut response = self
+            .db
+            .query("UPDATE type::record($table, $id) CONTENT $data WHERE (claim_token ?? 0) = $fence RETURN AFTER")
+            .bind(("table", self.table.clone()))
+            .bind(("id", record.event_id.clone()))
+            .bind(("data", record))
+            .bind(("fence", claim_token))
+            .await
+            .map_err(|e| Self::port_err("settle outbox event", e))?;
+        let rows: Vec<OutboxRecord> = response
+            .take(0)
+            .map_err(|e| Self::port_err("decode settled outbox event", e))?;
+        Ok(!rows.is_empty())
     }
 
     async fn list_by_job_id(&self, job_id: &str) -> Result<Vec<OutboxEvent>> {

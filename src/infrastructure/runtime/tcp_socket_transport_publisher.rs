@@ -132,6 +132,9 @@ mod tests {
             published_at: None,
             next_attempt_at: None,
             last_publish_error: None,
+            claimed_by: None,
+            claim_expires_at: None,
+            claim_token: 0,
             event: RuntimeEvent {
                 event_type: RuntimeEventType::JobSucceeded,
                 job_id: "job-1".to_string(),

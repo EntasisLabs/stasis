@@ -151,6 +151,9 @@ pub fn publication(
         published_at: None,
         next_attempt_at: None,
         last_publish_error: None,
+        claimed_by: None,
+        claim_expires_at: None,
+        claim_token: 0,
         event: RuntimeEvent {
             event_type,
             job_id: job.id.clone(),

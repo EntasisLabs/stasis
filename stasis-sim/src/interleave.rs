@@ -626,4 +626,78 @@ mod tests {
         assert_eq!(grouped[1].len(), 3);
         assert!(matches!(grouped[2][0].op, Op::Publish));
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scheduler_interleaves_two_publishers_onto_one_claim() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use chrono::{TimeZone, Utc};
+        use stasis::domain::runtime::outbox::{
+            OutboxEvent, OutboxStatus, RuntimeEvent, RuntimeEventType,
+        };
+        use stasis::domain::runtime::provenance::ProvenanceRef;
+        use stasis::ports::outbound::runtime::outbox_store::OutboxStore;
+
+        let clock = SimClock::new();
+        let runtime = InMemoryRuntime::with_dependencies(clock.clone(), ids());
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        runtime
+            .outbox_store
+            .insert(OutboxEvent {
+                event_id: "evt".into(),
+                status: OutboxStatus::Pending,
+                publish_attempts: 0,
+                published_at: None,
+                next_attempt_at: None,
+                last_publish_error: None,
+                claimed_by: None,
+                claim_expires_at: None,
+                claim_token: 0,
+                event: RuntimeEvent {
+                    event_type: RuntimeEventType::JobSucceeded,
+                    job_id: "job-1".into(),
+                    thread_id: None,
+                    correlation_id: "c".into(),
+                    causation_id: "c".into(),
+                    trace_id: "t".into(),
+                    input_provenance: Some(ProvenanceRef::sttp("sttp:in")),
+                    output_provenance: None,
+                    execution_id: None,
+                    input_memory_query_id: None,
+                    input_memory_query_fingerprint: None,
+                    output_memory_node_id: None,
+                    retrieval_path: None,
+                    occurred_at: now,
+                    message: None,
+                },
+            })
+            .await
+            .unwrap();
+
+        let exec = Exec::new(7, Mode::Switch, clock);
+        let _guard = task_seam::install(Arc::new(exec.clone()));
+        let wins = Arc::new(AtomicUsize::new(0));
+        for name in ["pub-a", "pub-b"] {
+            let store = runtime.outbox_store.clone();
+            let wins = wins.clone();
+            let task = exec.clone();
+            let label = name.to_string();
+            exec.spawn(name, async move {
+                let claimed = store
+                    .claim_pending(&label, now, 30, 10)
+                    .await
+                    .expect("claim")
+                    .len();
+                if claimed == 1 {
+                    wins.fetch_add(1, Ordering::SeqCst);
+                }
+                task.log(format!("done {label} {claimed}"));
+            });
+        }
+        exec.run_until_idle().unwrap();
+        assert_eq!(wins.load(Ordering::SeqCst), 1);
+        let trace = exec.trace();
+        assert!(trace.iter().any(|line| line.contains("done pub-a")));
+        assert!(trace.iter().any(|line| line.contains("done pub-b")));
+    }
 }

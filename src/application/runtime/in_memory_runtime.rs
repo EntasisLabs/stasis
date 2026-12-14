@@ -8,7 +8,9 @@ use crate::application::runtime::store_runtime::StoreRuntime;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{Job, JobState};
 use crate::domain::runtime::job_attempt::JobAttempt;
-use crate::domain::runtime::outbox::{OutboxEvent, OutboxStatus};
+use crate::domain::runtime::outbox::{
+    OutboxClaim, OutboxEvent, OutboxStatus, outbox_claim_open,
+};
 use crate::domain::runtime::recurring::RecurringDefinition;
 use crate::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use crate::infrastructure::runtime::in_memory_durable_wait_store::InMemoryDurableWaitStore;
@@ -1601,6 +1603,64 @@ impl OutboxStore for InMemoryOutboxStore {
         });
         pending.truncate(limit);
         Ok(pending)
+    }
+
+    async fn claim_pending(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+        lease_seconds: i64,
+        limit: usize,
+    ) -> Result<Vec<OutboxClaim>> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("outbox store lock poisoned".to_string()))?;
+        let events = &mut state.events;
+        let mut ids: Vec<String> = events
+            .values()
+            .filter(|event| outbox_claim_open(event, now))
+            .map(|event| event.event_id.clone())
+            .collect();
+        ids.sort_by(|left_id, right_id| {
+            let left = &events[left_id];
+            let right = &events[right_id];
+            let left_due = left.next_attempt_at.unwrap_or(left.event.occurred_at);
+            let right_due = right.next_attempt_at.unwrap_or(right.event.occurred_at);
+            left_due.cmp(&right_due).then_with(|| left_id.cmp(right_id))
+        });
+        ids.truncate(limit);
+        let expiry = now + Duration::seconds(lease_seconds.max(0));
+        let mut claims = Vec::with_capacity(ids.len());
+        for id in ids {
+            let event = events
+                .get_mut(&id)
+                .expect("claim id was taken from this map");
+            event.claim_token = event.claim_token.saturating_add(1);
+            event.claimed_by = Some(worker_id.to_string());
+            event.claim_expires_at = Some(expiry);
+            claims.push(OutboxClaim {
+                claim_token: event.claim_token,
+                event: event.clone(),
+            });
+        }
+        Ok(claims)
+    }
+
+    async fn settle(&self, mut event: OutboxEvent, claim_token: u64) -> Result<bool> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("outbox store lock poisoned".to_string()))?;
+        let Some(current) = state.events.get(&event.event_id) else {
+            return Ok(false);
+        };
+        if current.claim_token != claim_token {
+            return Ok(false);
+        }
+        event.claim_token = claim_token;
+        state.events.insert(event.event_id.clone(), event);
+        Ok(true)
     }
 
     async fn list_by_job_id(&self, job_id: &str) -> Result<Vec<OutboxEvent>> {

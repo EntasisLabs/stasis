@@ -1157,20 +1157,17 @@ where
             .map_err(|_| StasisError::PortFailure("publish policy lock poisoned".to_string()))?
             .clone();
 
-        let pending = self.outbox_store.list_pending(limit).await?;
+        let claims = self
+            .outbox_store
+            .claim_pending("outbox-publisher", now, DEFAULT_JOB_LEASE_SECONDS, limit)
+            .await?;
         let mut published = 0usize;
         let operation_telemetry =
             OperationTelemetry::new(self.metrics.clone(), self.tracing.clone());
 
-        for mut event in pending {
-            if event
-                .next_attempt_at
-                .map(|next| next > now)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-
+        for claim in claims {
+            let token = claim.claim_token;
+            let mut event = claim.event;
             let event_type = runtime_event_type_name(&event.event.event_type);
             let _publish_span =
                 operation_telemetry.outbox_publish_span(event_type, &event.event.job_id);
@@ -1182,10 +1179,13 @@ where
                     event.published_at = Some(now);
                     event.next_attempt_at = None;
                     event.last_publish_error = None;
-                    self.outbox_store.save(event).await?;
-                    published += 1;
-                    self.metrics
-                        .incr_counter(metric_keys::OUTBOX_PUBLISH_SUCCESS_TOTAL, 1);
+                    event.claimed_by = None;
+                    event.claim_expires_at = None;
+                    if self.outbox_store.settle(event, token).await? {
+                        published += 1;
+                        self.metrics
+                            .incr_counter(metric_keys::OUTBOX_PUBLISH_SUCCESS_TOTAL, 1);
+                    }
                 }
                 Err(err) => {
                     event.publish_attempts = event.publish_attempts.saturating_add(1);
@@ -1204,8 +1204,10 @@ where
                         event.status = OutboxStatus::Pending;
                         event.next_attempt_at = Some(now + Duration::seconds(delay.max(0)));
                     }
+                    event.claimed_by = None;
+                    event.claim_expires_at = None;
 
-                    self.outbox_store.save(event).await?;
+                    self.outbox_store.settle(event, token).await?;
                     self.metrics
                         .incr_counter(metric_keys::OUTBOX_PUBLISH_FAILURE_TOTAL, 1);
                 }

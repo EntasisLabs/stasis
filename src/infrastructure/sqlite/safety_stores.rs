@@ -11,7 +11,7 @@ use crate::domain::runtime::{
     job::{Job, JobState},
     job_attempt::JobAttempt,
     job_continuation::JobContinuation,
-    outbox::OutboxEvent,
+    outbox::{OutboxClaim, OutboxEvent},
     placement::WorkerCapabilities,
     recurring::RecurringDefinition,
 };
@@ -338,6 +338,8 @@ async fn insert(&self, event: OutboxEvent) -> Result<()> { self.state.run(Scope:
 async fn save(&self, event: OutboxEvent) -> Result<()> { self.state.run(Scope::Event(event.event_id.clone()), |v| ready(OutboxStore::save(&v.jobs.native_outbox_store(), event))) }
 async fn get(&self, event_id: &str) -> Result<Option<OutboxEvent>> { self.state.run(Scope::Event(event_id.to_string()), |v| ready(OutboxStore::get(&v.jobs.native_outbox_store(), event_id))) }
 async fn list_pending(&self, limit: usize) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsPending { limit: u64::try_from(limit).unwrap_or(u64::MAX) }, |v| ready(OutboxStore::list_pending(&v.jobs.native_outbox_store(), limit))) }
+async fn claim_pending(&self, worker_id: &str, now: DateTime<Utc>, lease_seconds: i64, limit: usize) -> Result<Vec<OutboxClaim>> { self.state.run(Scope::EventsPending { limit: u64::try_from(limit).unwrap_or(u64::MAX) }, |v| ready(OutboxStore::claim_pending(&v.jobs.native_outbox_store(), worker_id, now, lease_seconds, limit))) }
+async fn settle(&self, event: OutboxEvent, claim_token: u64) -> Result<bool> { self.state.run(Scope::Event(event.event_id.clone()), |v| ready(OutboxStore::settle(&v.jobs.native_outbox_store(), event, claim_token))) }
 async fn list_by_job_id(&self, job_id: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsJob(job_id.to_string()), |v| ready(OutboxStore::list_by_job_id(&v.jobs.native_outbox_store(), job_id))) }
 async fn list_by_thread_id(&self, thread_id: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsThread(thread_id.to_string()), |v| ready(OutboxStore::list_by_thread_id(&v.jobs.native_outbox_store(), thread_id))) }
 async fn list_by_thread_prefix(&self, thread_prefix: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsPrefix(thread_prefix.to_string()), |v| ready(OutboxStore::list_by_thread_prefix(&v.jobs.native_outbox_store(), thread_prefix))) }
@@ -370,6 +372,8 @@ async fn insert(&self, event: OutboxEvent) -> Result<()> { self.state.run(Scope:
 async fn save(&self, event: OutboxEvent) -> Result<()> { self.state.run(Scope::Event(event.event_id.clone()), |v| ready(OutboxStore::save(&v.jobs.native_outbox_store(), event))) }
 async fn get(&self, event_id: &str) -> Result<Option<OutboxEvent>> { self.state.run(Scope::Event(event_id.to_string()), |v| ready(OutboxStore::get(&v.jobs.native_outbox_store(), event_id))) }
 async fn list_pending(&self, limit: usize) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsPending { limit: u64::try_from(limit).unwrap_or(u64::MAX) }, |v| ready(OutboxStore::list_pending(&v.jobs.native_outbox_store(), limit))) }
+async fn claim_pending(&self, worker_id: &str, now: DateTime<Utc>, lease_seconds: i64, limit: usize) -> Result<Vec<OutboxClaim>> { self.state.run(Scope::EventsPending { limit: u64::try_from(limit).unwrap_or(u64::MAX) }, |v| ready(OutboxStore::claim_pending(&v.jobs.native_outbox_store(), worker_id, now, lease_seconds, limit))) }
+async fn settle(&self, event: OutboxEvent, claim_token: u64) -> Result<bool> { self.state.run(Scope::Event(event.event_id.clone()), |v| ready(OutboxStore::settle(&v.jobs.native_outbox_store(), event, claim_token))) }
 async fn list_by_job_id(&self, job_id: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsJob(job_id.to_string()), |v| ready(OutboxStore::list_by_job_id(&v.jobs.native_outbox_store(), job_id))) }
 async fn list_by_thread_id(&self, thread_id: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsThread(thread_id.to_string()), |v| ready(OutboxStore::list_by_thread_id(&v.jobs.native_outbox_store(), thread_id))) }
 async fn list_by_thread_prefix(&self, thread_prefix: &str) -> Result<Vec<OutboxEvent>> { self.state.run(Scope::EventsPrefix(thread_prefix.to_string()), |v| ready(OutboxStore::list_by_thread_prefix(&v.jobs.native_outbox_store(), thread_prefix))) }
