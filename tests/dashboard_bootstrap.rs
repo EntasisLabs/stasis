@@ -1,3 +1,5 @@
+#![cfg(feature = "dashboard")]
+
 use stasis::dashboard::{
     DashboardBootstrapOptions, DashboardQueryService, WorkflowSaveRequest,
     build_dashboard_query_service,

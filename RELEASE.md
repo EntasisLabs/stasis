@@ -4,21 +4,21 @@ This workspace already publishes under the `stasis-rs*` names because [`stasis`]
 
 ## What is published
 
-| Crate | Version in tree | Registry (as of 2026-12-11) | Action |
+| Crate | Version in tree | Registry (as of 2026-12-14) | Action |
 | --- | --- | --- | --- |
-| `stasis-rs-macros` | 0.1.0 | crates.io **0.1.0** | Do **not** republish unless the macros crate is bumped |
-| `stasis-rs` | 0.16.0 | crates.io latest **0.15.0** (2026-10-24) | Publish **0.16.0** |
+| `stasis-rs-macros` | 0.17.0 | crates.io **0.1.0** | Publish **0.17.0** first. Do **not** republish 0.1.0 |
+| `stasis-rs` | 0.17.0 | crates.io latest **0.15.0** (2026-10-24); **0.16.0** may already be uploaded by hand | Publish **0.17.0** after macros |
 | `stasisd` | 0.1.0 | not published | `publish = false` (workspace binary only) |
-| `stasis-wasm` | 0.16.0 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-11). **0.15.0** was not published to npm | Publish npm **0.16.0** (built against kernel 0.16.0) |
+| `stasis-wasm` | 0.17.0 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-11). **0.15.0** and **0.16.0** may not be on npm | Publish npm **0.17.0** (built against kernel 0.17.0) when you choose to. This PR does not publish it |
 
 Owner of both crates.io packages: [`theelevators`](https://github.com/theelevators) (Tom Vazquez). Publishing requires that account (or a new owner) plus a crates.io API token and 2FA.
 
 ## Ordered publish sequence
 
-1. **`stasis-rs-macros` 0.1.0** — skip upload. Already on crates.io; source is unchanged. `stasis-rs 0.16.0` still depends on `stasis-rs-macros = "0.1.0"`.
-2. **`stasis-rs` 0.16.0** — this is the release to upload. crates.io already has **0.15.0**. Do not republish 0.15.0.
+1. **`stasis-rs-macros` 0.17.0** — upload first. crates.io already has **0.1.0**; do not republish that version. `stasis-rs` 0.17.0 depends on `stasis-rs-macros = "0.17.0"`.
+2. **`stasis-rs` 0.17.0** — upload second, after macros 0.17.0 is on the index.
 
-If macros ever change, bump `stasis-macros/Cargo.toml` first (for example `0.1.1`), publish that version, then point `stasis-rs` at the new macros version and publish `stasis-rs`.
+The macros crate's public API is unchanged. The version moves with `stasis-rs` because the path dependency is pinned to 0.17.0.
 
 ## Commands (token required for the real upload)
 
@@ -35,16 +35,17 @@ cargo login
 cargo publish -p stasis-rs-macros --dry-run
 cargo publish -p stasis-rs --dry-run
 
-# 3. Real upload (only after dry-run is green). Macros 0.1.0 must be skipped.
+# 3. Real upload (only after dry-run is green), macros first.
+cargo publish -p stasis-rs-macros
 cargo publish -p stasis-rs
 ```
 
-`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.1.0`. Macros must remain available at that version (they already are).
+`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.17.0`. Macros 0.17.0 must be on the index before `stasis-rs` 0.17.0.
 
 To yank a mistaken upload (does not delete; only hides from new resolvers):
 
 ```bash
-cargo yank --vers 0.16.0 stasis-rs
+cargo yank --vers 0.17.0 stasis-rs
 ```
 
 ## Blockers that require the crate owner
@@ -66,6 +67,15 @@ RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh
 ```
 
 `cargo publish --dry-run` packages the crate and builds it from the tarball. It does not upload and does not consume a publish token.
+
+## Dry-run results (2026-12-14, rustc 1.100.1, 0.17.0)
+
+Run from a dirty tree with `cargo publish -p <crate> --dry-run --allow-dirty`. No token was used. Uploads were aborted. Nothing was published.
+
+| Crate | Result | Notes |
+| --- | --- | --- |
+| `stasis-rs-macros` 0.17.0 | **dry-run OK** | Packaged 20 files, 39.7KiB (11.1KiB compressed). Verify compile 1.00s. Upload aborted (`--dry-run`). Warns that lockfile copies of `serde`, `serde_derive`, and `serde_core` **1.0.229** are yanked. Those are transitive; this crate does not depend on them directly. |
+| `stasis-rs` 0.17.0 | **blocked on macros** | `cargo publish` rewrites the path dependency to `stasis-rs-macros ^0.17.0` and resolves it from crates.io. The index only has **0.1.0**, so packaging stops before the verify build. Publish macros 0.17.0 first, then re-run this dry-run. The workspace build of `stasis-rs` 0.17.0 (tests, clippy, `stasisd`) already succeeded from the path dependency. |
 
 ## Dry-run results (2026-12-11, rustc 1.100.1, 0.16.0)
 
@@ -116,7 +126,7 @@ Scratch files (`showtest.md`, `*.gr`) were not in the tarball. `stasisd` was not
 
 ## npm (`stasis-wasm`)
 
-The registry name `stasis-wasm` is taken by this project. The Rust crate stays `publish = false`. npm **0.14.0** is the latest upload (checked 2026-12-11). **0.15.0** was not published to npm. This release publishes npm **`stasis-wasm@0.16.0`**, built against kernel `stasis-rs` **0.16.0**. Do not upload it from this change; the runbook is the procedure.
+The registry name `stasis-wasm` is taken by this project. The Rust crate stays `publish = false`. npm **0.14.0** is the latest upload (checked 2026-12-11). This tree's package version is **`stasis-wasm@0.17.0`**, built against kernel `stasis-rs` **0.17.0** with the `locus` feature. Do not upload it from this change; the runbook is the procedure.
 
 `pkg/` and `pkg-node/` are gitignored; they are produced on the machine that publishes. `prepack` / `prepublishOnly` build them if missing, then run the Node smoke test.
 
@@ -147,8 +157,8 @@ CONFIRM_PUBLISH=yes ./scripts/publish-npm.sh --execute
 To unpublish within 72 hours (npm policy; prefer deprecate for anything already downloaded):
 
 ```bash
-npm unpublish stasis-wasm@0.16.0
-npm deprecate stasis-wasm@0.16.0 "reason"
+npm unpublish stasis-wasm@0.17.0
+npm deprecate stasis-wasm@0.17.0 "reason"
 ```
 
 ### Blockers that require you

@@ -100,6 +100,10 @@ struct Fixture {
     calls: Arc<AtomicUsize>,
 }
 
+#[cfg_attr(
+    not(any(feature = "sqlite", feature = "surreal")),
+    allow(irrefutable_let_patterns)
+)]
 async fn fixture(now: DateTime<Utc>) -> Fixture {
     let clock = Arc::new(TestClock::new(now));
     let nodes = Arc::new(InMemoryClusterNodeStore::default());

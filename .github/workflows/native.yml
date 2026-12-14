@@ -25,7 +25,7 @@ jobs:
           components: clippy
 
       - name: Disallow wall-clock calls outside Clock
-        run: cargo clippy -p stasis-rs --no-default-features --features dashboard,llm-genai,transport-http,transport-rabbitmq -- -D clippy::disallowed_methods
+        run: cargo clippy -p stasis-rs --no-default-features --features full,transport-rabbitmq -- -D clippy::disallowed_methods
 
       - name: Disallow wall-clock calls in the sim harness
         run: cargo clippy -p stasis-sim -- -D clippy::disallowed_methods
@@ -41,7 +41,28 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Library and integration tests
-        run: cargo test -p stasis-rs --lib --tests --no-default-features --features dashboard,llm-genai,transport-http,transport-rabbitmq -- --test-threads=8
+        run: cargo test -p stasis-rs --lib --tests --no-default-features --features full,transport-rabbitmq -- --test-threads=8
+
+  feature-profiles:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Test the default kernel
+        run: cargo test -p stasis-rs --lib --tests --no-default-features -- --test-threads=8
+
+      - name: Test the full host graph
+        run: cargo test -p stasis-rs --lib --tests --features full -- --test-threads=8
+
+      - name: Check wasm32 with default features
+        run: cargo check -p stasis-rs --target wasm32-unknown-unknown --no-default-features
 
   dst:
     if: github.event_name != 'schedule'

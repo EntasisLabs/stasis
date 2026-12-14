@@ -1,3 +1,5 @@
+#![cfg(feature = "locus")]
+
 use stasis::application::runtime::memory_persistence_helpers::{
     SttpPromptNodeFormat, render_prompt_response_sttp_node,
 };

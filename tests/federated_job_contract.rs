@@ -437,6 +437,7 @@ async fn runtime_sdk_processes_capability_matched_job_without_sttp() {
     assert_eq!(attempts[0].output_provenance, job.output_provenance);
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_runtime_round_trips_generic_provenance_and_placement() {
     let runtime = RuntimeSdk::surreal_mem("federated-contract", "generic-provenance")

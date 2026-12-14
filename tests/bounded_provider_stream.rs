@@ -1,3 +1,4 @@
+#![cfg(feature = "llm-genai")]
 #![allow(clippy::disallowed_methods)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

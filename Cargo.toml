@@ -1,6 +1,6 @@
 [package]
 name = "stasis-rs"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.94"
 description = "Durable background jobs and workflows for Rust"
@@ -38,7 +38,8 @@ include = [
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["native"]
+# `native` is an alias of `full`. Document the full host graph.
+features = ["full"]
 targets = ["x86_64-unknown-linux-gnu"]
 
 [lints]
@@ -60,36 +61,44 @@ resolver = "2"
 disallowed_methods = "warn"
 
 [features]
-default = ["native"]
-native = [
+# Slim kernel: in-memory jobs, no dashboard, stores, LLM client, or Locus.
+# Restore the 0.16 host graph with `features = ["full"]` (or `native`).
+default = []
+# Today's 0.16 `native` list. `native` remains an alias for stasisd and
+# existing `features = ["native"]` users.
+full = [
 	"dashboard",
 	"surreal-native",
 	"sqlite",
 	"llm-genai",
 	"grapheme-host",
 	"env-fs",
+	"locus",
 	"locus-sdk/genai-provider",
-	"locus-sdk/http-providers",
+	"locus-http",
 	"transport-http",
 ]
+native = ["full"]
+# Native `reqwest` (rustls) and wasm `reqwest` (`fetch`). Webhook delivery and
+# the cluster forwarder compile only when this is on.
+http-client = ["dep:reqwest"]
 dashboard = [
 	"dep:axum",
 	"dep:askama",
 	"dep:askama_axum",
 	"dep:rust-embed",
-	"grapheme-host",
-	"surreal-native",
-	"sqlite",
-	"env-fs",
+	"http-client",
+	"tls-floors",
 ]
 dashboard-embedded = ["dashboard"]
 dashboard-lsp = ["dashboard", "grapheme", "dep:grapheme-lsp"]
 # Shared Surreal adapters (job/outbox/identity stores). Engine features opt in below.
-surreal = ["dep:surrealdb", "dep:surrealdb-types"]
+surreal = ["dep:surrealdb", "dep:surrealdb-types", "portable-floors"]
 # Native SQLite runtime (file or in-memory). Schema SQL lives in
 # `infrastructure/sqlite/schema.rs` and is reused by the wasm Durable Object
 # stores (`SqlExecutor`). Not enabled on wasm32: rusqlite links libsqlite3.
-sqlite = ["dep:rusqlite", "dep:locus-sqlite-adapter"]
+# The Locus sqlite adapter is part of `locus`, not of job storage.
+sqlite = ["dep:rusqlite"]
 # Native engines: filesystem KV + mem + WS + TLS. Not supported on wasm32.
 surreal-native = [
 	"surreal",
@@ -97,30 +106,41 @@ surreal-native = [
 	"surrealdb/rustls",
 	"surrealdb/kv-mem",
 	"surrealdb/protocol-ws",
+	"native-floors",
 ]
 # Remote WebSocket only (`wss://` / `ws://`). WASM-safe engine subset.
 surreal-ws = ["surreal", "surrealdb/protocol-ws"]
 # Portable chat/tool-loop handlers (`AiChatClient`, prompt + tool-loop jobs).
 # Enabled by `llm-genai` (native) or `llm-openai-http` (WASM / slim HTTP).
 llm-chat = []
-llm-genai = ["dep:genai", "genai/rustls-tls", "llm-chat"]
-# Enables OpenAI-spec chat completions (`OpenAiHttpGateway`) and, without
-# `llm-genai`, a WASM-safe `OpenAiHttpChatClient` for tool-loop jobs.
-# Pulls wasm `reqwest` (fetch); native already has reqwest for webhooks.
-llm-openai-http = ["reqwest", "llm-chat"]
-# Webhook + cluster HTTP forwarder on wasm32 (`reqwest`/`fetch`). Native always has reqwest.
-http-wasm = ["reqwest"]
+llm-genai = ["dep:genai", "genai/rustls-tls", "llm-chat", "http-client", "tls-floors"]
+# OpenAI-spec chat completions (`OpenAiHttpGateway`). Without `llm-genai`,
+# `OpenAiHttpChatClient` runs tool-loop jobs. Uses `reqwest` (`fetch` on wasm32).
+llm-openai-http = ["http-client", "llm-chat"]
+# Webhook publisher and cluster command forwarder. On wasm32 this is the old
+# `http-wasm` name; it enables the same `http-client` dependency.
+http-wasm = ["http-client"]
+# Locus memory (`locus-core-rs` + `locus-sdk`). In-memory on every target.
+# Native SQLite memory also links `locus-sqlite-adapter` (not built for wasm32).
+locus = ["dep:locus-core-rs", "dep:locus-sdk", "dep:locus-sqlite-adapter"]
+# `system1_endpoint` posts through locus-sdk `HttpSystem1`.
+locus-http = ["locus", "http-client", "locus-sdk/http-providers"]
 # Locus browser and remote memory (`locus-surreal-adapter` 0.2.0).
 # Persistent browser storage is `surrealkv://` (origin private file system).
 # `indxdb://` still opens that engine.
-locus-persist = ["dep:locus-surreal-adapter"]
+locus-persist = ["locus", "dep:locus-surreal-adapter"]
 # Workflow handlers + engine. Native process hosts should also enable `grapheme-host`
 # (`grapheme-sdk` host). WASM / slim guests use published `grapheme-wasm` 0.12.0
 # (in-process compile + execute; wasm-safe stdlib core/json/csv/yaml/html).
 # Upstream skips `@timeout` on wasm32-unknown-unknown instead of calling
 # `std::time::Instant::now`.
-grapheme = ["dep:grapheme-sdk", "dep:grapheme-compiler", "dep:grapheme-wasm"]
-grapheme-host = ["grapheme", "grapheme-sdk/host"]
+grapheme = [
+	"dep:grapheme-sdk",
+	"dep:grapheme-compiler",
+	"dep:grapheme-wasm",
+	"portable-floors",
+]
+grapheme-host = ["grapheme", "grapheme-sdk/host", "native-floors"]
 grapheme-full = [
 	"grapheme-host",
 	"grapheme-sdk/full",
@@ -136,14 +156,38 @@ otel = [
 	"dep:opentelemetry-otlp",
 ]
 transport-rabbitmq = ["dep:lapin"]
-# Native HTTP receive listener. Mount the router, or let serve_inbox bind it.
-# Not part of the wasm32 profile.
-transport-http = ["dep:axum"]
+# Native HTTP receive listener (axum). Mount the router, or let serve_inbox bind it.
+# Not part of the wasm32 profile. Also compiles the outbound HTTP client.
+transport-http = ["dep:axum", "http-client", "tls-floors"]
 transport-kafka = ["dep:rskafka"]
 transport-kafka-wasm = []
 # Registers prompt, tool-loop, agent, memory, and workflow handlers on
 # `StasisRuntimeBuilder::new`. Without this feature, call `.with_ai()`.
+# Memory adapters are the separate `locus` feature.
 ai = []
+# Version floors for crates the wasm-safe graph can still resolve too low
+# (crossbeam, chacha20). Pure Rust; safe on wasm32.
+portable-floors = ["dep:crossbeam-epoch", "dep:chacha20"]
+# TLS crate floors (rustls, h2). Native-only dependencies. Enabled by the
+# native features that pull them (`dashboard`, `transport-http`, `llm-genai`,
+# `surreal-native`, `grapheme-host`), not by wasm `http-client`.
+tls-floors = [
+	"dep:rustls",
+	"dep:rustls-webpki",
+	"dep:webpki-roots",
+	"dep:webpki-root-certs",
+	"dep:h2",
+]
+# Heavier native floors (ammonia, ctutils, spin) for Surreal and the Grapheme
+# host. `quinn-proto` is not pinned: nothing else in `full` depended on it.
+native-floors = [
+	"portable-floors",
+	"tls-floors",
+	"dep:ammonia",
+	"dep:ctutils",
+	"dep:spin",
+	"dep:spin10",
+]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -153,11 +197,10 @@ axum = { version = "0.8", optional = true }
 askama = { version = "0.12", features = ["with-axum"], optional = true }
 askama_axum = { version = "0.4", optional = true }
 rust-embed = { version = "8", optional = true }
-regex = "1"
 sha2 = "0.10"
 hex = "0.4"
-locus-core-rs = { version = "=0.5.3", default-features = false }
-locus-sdk = { version = "=0.5.1", default-features = false }
+locus-core-rs = { version = "=0.5.3", default-features = false, optional = true }
+locus-sdk = { version = "=0.5.1", default-features = false, optional = true }
 genai = { version = "0.6.5", default-features = false, optional = true }
 async-trait = "0.1"
 anyhow = "1"
@@ -172,7 +215,7 @@ futures-util = "0.3"
 lapin = { version = "2", optional = true }
 rskafka = { version = "0.5", optional = true }
 dotenvy = { version = "0.15", optional = true }
-stasis-macros = { package = "stasis-rs-macros", version = "0.1.0", path = "stasis-macros" }
+stasis-macros = { package = "stasis-rs-macros", version = "0.17.0", path = "stasis-macros" }
 opentelemetry = { version = "0.29", optional = true }
 opentelemetry_sdk = { version = "0.29", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.29", features = ["grpc-tonic", "metrics"], optional = true }
@@ -188,29 +231,32 @@ surrealdb-types = { version = "=4.1.0", optional = true }
 # both accept libsqlite3-sys 0.35, so one sqlite3 links without a vendor patch.
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 # RUSTSEC-2026-0204. Transitive crossbeam still allows 0.9.18.
-crossbeam-epoch = "0.9.20"
+# Enabled by `portable-floors` (surreal, grapheme), not the default kernel.
+crossbeam-epoch = { version = "0.9.20", optional = true }
 # chacha20 0.10.0 and 0.10.1 are yanked.
-chacha20 = "0.10.2"
+chacha20 = { version = "0.10.2", optional = true }
 locus-surreal-adapter = { version = "0.2.0", optional = true, default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # RUSTSEC-2026-0386 is fixed in 1.53.3. 1.54.0 is yanked and is RUSTSEC-2026-0384.
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 # Floors for crates the published native graph can still resolve below the
-# patched release (reqwest, surrealdb, hyper, quinn, sqlx, iroh).
+# patched release (reqwest, surrealdb, hyper, sqlx). Enabled by `native-floors`
+# (`surreal-native`, `grapheme-host`, `llm-genai`, `transport-http`).
 # rustls default-features stay off so this floor does not force aws-lc-rs.
-rustls = { version = "0.23.46", default-features = false }
-rustls-webpki = { version = "0.103.16", default-features = false }
-webpki-roots = "1.0.10"
-webpki-root-certs = "1.0.11"
-h2 = "0.4.16"
-quinn-proto = "0.11.18"
-ammonia = "4.2.4"
-ctutils = "0.4.4"
+# `quinn-proto` is not a direct dependency: nothing else in the resolved
+# `full` graph required it, and the pin was the only reason it compiled.
+rustls = { version = "0.23.46", default-features = false, optional = true }
+rustls-webpki = { version = "0.103.16", default-features = false, optional = true }
+webpki-roots = { version = "1.0.10", optional = true }
+webpki-root-certs = { version = "1.0.11", optional = true }
+h2 = { version = "0.4.16", optional = true }
+ammonia = { version = "4.2.4", optional = true }
+ctutils = { version = "0.4.4", optional = true }
 # spin 0.9.8 and 0.10.0 are yanked. Both lines are in the native graph.
-spin = "0.9.9"
-spin10 = { package = "spin", version = "0.10.1" }
+spin = { version = "0.9.9", optional = true }
+spin10 = { package = "spin", version = "0.10.1", optional = true }
 locus-surreal-adapter = { version = "0.2.0", optional = true, default-features = false, features = ["native"] }
 # rusqlite does not build for wasm32. The Durable Object path keeps SqlExecutor.
 locus-sqlite-adapter = { version = "0.1.0", optional = true }
@@ -233,6 +279,9 @@ locus-surreal-adapter = { version = "0.2.0", optional = true, default-features =
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# `start_paused` and `tokio::time::advance` in the lease tests. Dev-only, so a
+# library build does not turn on the test clock.
+tokio = { version = "1.54.1", features = ["macros", "rt", "time", "test-util"] }
 
 [[example]]
 name = "check_job_outcome"

@@ -21,9 +21,9 @@ pub mod grapheme_sdk_workflow_reflection;
     any(target_arch = "wasm32", not(feature = "grapheme-host"))
 ))]
 pub mod grapheme_wasm_workflow_engine;
-#[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+#[cfg(feature = "http-client")]
 pub mod http_cluster_command_forwarder;
-#[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+#[cfg(feature = "http-client")]
 pub mod http_webhook_event_publisher;
 #[cfg(feature = "llm-genai")]
 pub mod in_memory_ai_chat_response_cache;
@@ -97,5 +97,5 @@ pub mod system_clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tcp_socket_transport_publisher;
 pub mod tokio_channel_event_publisher;
-#[cfg(any(not(target_arch = "wasm32"), feature = "http-wasm"))]
+#[cfg(feature = "http-client")]
 mod wasm_http;

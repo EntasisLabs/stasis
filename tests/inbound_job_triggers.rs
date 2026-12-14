@@ -48,9 +48,17 @@ async fn sdk(name: &str) -> RuntimeSdk {
     if name == "memory" {
         RuntimeSdk::in_memory().await.expect("memory sdk")
     } else {
-        RuntimeSdk::surreal_mem("stasis", name)
-            .await
-            .expect("surreal sdk")
+        #[cfg(feature = "surreal-native")]
+        {
+            return RuntimeSdk::surreal_mem("stasis", name)
+                .await
+                .expect("surreal sdk");
+        }
+        #[cfg(not(feature = "surreal-native"))]
+        {
+            let _ = name;
+            unreachable!("surreal backend requires the surreal-native feature");
+        }
     }
 }
 
@@ -134,6 +142,7 @@ async fn memory_webhook_enqueues_typed_job_and_dedupes() {
     webhook_enqueues_typed_job_and_dedupes("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_webhook_enqueues_typed_job_and_dedupes() {
     webhook_enqueues_typed_job_and_dedupes("inbound_webhook").await;
@@ -144,6 +153,7 @@ async fn memory_each_protocol_can_start_a_job() {
     each_protocol_can_start_a_job("memory").await;
 }
 
+#[cfg(feature = "surreal-native")]
 #[tokio::test]
 async fn surreal_each_protocol_can_start_a_job() {
     each_protocol_can_start_a_job("inbound_protocols").await;

@@ -2984,18 +2984,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
-name = "fastbloom"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef975e30683b2d965054bb0a836f8973857c4ebf6acf274fe46617cd285060d8"
-dependencies = [
- "foldhash 0.2.0",
- "libm",
- "portable-atomic",
- "siphasher",
-]
-
-[[package]]
 name = "fastrand"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7893,7 +7881,6 @@ checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
  "aws-lc-rs",
  "bytes",
- "fastbloom",
  "getrandom 0.4.3",
  "lru-slab",
  "rand 0.10.3",
@@ -9821,7 +9808,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-rs"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -9854,8 +9841,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
- "quinn-proto",
- "regex",
  "reqwest 0.12.28",
  "rkyv",
  "rskafka",
@@ -9884,7 +9869,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-rs-macros"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "proc-macro2",
@@ -9913,7 +9898,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-wasm"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "chrono",

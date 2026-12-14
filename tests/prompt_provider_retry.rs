@@ -1,6 +1,7 @@
 //! Prompt jobs must retry transient provider HTTP failures with the job's own
 //! retry policy. Published 0.16.0 maps every provider error to a fatal failure,
 //! so one HTTP 503 dead-letters a three-attempt job.
+#![cfg(feature = "llm-genai")]
 #![allow(clippy::disallowed_methods)]
 use std::collections::VecDeque;
 use std::sync::{

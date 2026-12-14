@@ -49,6 +49,7 @@ pub mod memory_transform_job_handler;
 pub mod orchestrator_pattern_job_handler;
 #[cfg(feature = "llm-chat")]
 pub mod prompt_chat_job_handler;
+#[cfg(feature = "llm-chat")]
 pub mod provider_retry;
 pub mod queue_ownership_rebalance_job_handler;
 pub mod ingress;

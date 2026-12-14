@@ -1,3 +1,8 @@
+#![cfg(all(
+    feature = "llm-genai",
+    feature = "surreal-native",
+    feature = "grapheme-host"
+))]
 #![allow(clippy::disallowed_methods)]
 use std::env;
 use std::fs;
@@ -3865,6 +3870,7 @@ async fn in_memory_runtime_builder_without_memory_operation_handlers_dead_letter
     );
 }
 
+#[cfg(feature = "locus")]
 #[tokio::test]
 async fn in_memory_runtime_builder_with_locus_memory_registers_memory_schema_handler() {
     let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
@@ -3931,6 +3937,7 @@ async fn in_memory_runtime_builder_with_locus_memory_registers_memory_schema_han
     assert_eq!(diagnostics.get("status"), Some(&json!("success")));
 }
 
+#[cfg(all(feature = "locus", feature = "surreal-native"))]
 #[tokio::test]
 async fn surreal_kv_runtime_builder_with_locus_memory_registers_memory_schema_handler() {
     let nanos = SystemTime::now()
@@ -4011,6 +4018,7 @@ async fn surreal_kv_runtime_builder_with_locus_memory_registers_memory_schema_ha
     let _ = fs::remove_dir_all(path);
 }
 
+#[cfg(all(feature = "locus", feature = "surreal"))]
 #[tokio::test]
 async fn surreal_ws_runtime_builder_with_locus_memory_registers_memory_schema_handler_if_configured()
  {
