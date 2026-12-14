@@ -12,7 +12,9 @@
 //! `DST_SEED` replays one seed. `DST_SEEDS` and `DST_STEPS` widen the fixed set.
 
 mod clock;
+mod exec;
 mod faults;
+mod interleave;
 mod llm;
 pub mod model;
 mod oracles;
@@ -20,6 +22,7 @@ mod publish;
 mod rng;
 mod run;
 mod script;
+mod shrink;
 mod sql_fault;
 
 use std::sync::Arc;
@@ -46,8 +49,12 @@ use stasis::ports::outbound::runtime::id_generator::IdGenerator;
 
 pub use faults::FaultPlan;
 use faults::{Host, SqlFaultControl};
+pub use interleave::shrink_overlap_plant;
 pub use run::{ChargeReport, Outcome};
 pub use script::SimConfig;
+
+use crate::exec::mode_for;
+use crate::oracles::PlantedBug;
 use sql_fault::FaultySqlExecutor;
 
 use clock::SimClock;
@@ -63,6 +70,34 @@ pub fn fixed_seeds() -> Vec<u64> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(8);
     (1..=count).collect()
+}
+
+/// Interleaving seeds. A single `DST_SEED` replays that seed. Nightly sets
+/// `DST_INTERLEAVE_SEEDS`; otherwise a wide `DST_SEEDS` stays capped so the
+/// extra backends stay inside the job.
+pub fn interleave_seeds() -> Vec<u64> {
+    if std::env::var("DST_SEED").is_ok() {
+        return fixed_seeds();
+    }
+    if let Some(count) = std::env::var("DST_INTERLEAVE_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return (1..=count).collect();
+    }
+    let base = fixed_seeds();
+    if base.len() > 16 {
+        (1..=32).collect()
+    } else {
+        base
+    }
+}
+
+pub fn interleave_steps() -> usize {
+    std::env::var("DST_INTERLEAVE_STEPS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(12)
 }
 
 pub fn fixed_steps() -> usize {
@@ -136,6 +171,109 @@ fn diverge(seed: u64, config: &SimConfig, which: &str, left: &Outcome, right: &O
     text
 }
 
+/// One seed, three backends, with concurrent ops polled in seed order.
+/// Memory is run twice so the schedule has to replay. SQLite uses one file
+/// and at least two connections.
+fn overlap_from_env() -> PlantedBug {
+    match std::env::var("STASIS_SIM_PLANT").ok().as_deref() {
+        Some("overlap") | Some("interleave") => PlantedBug::OverlapSuccess,
+        _ => PlantedBug::None,
+    }
+}
+
+pub async fn run_interleave_seed(seed: u64, steps: usize) -> Result<SeedReport, String> {
+    let mode = mode_for(seed);
+    let plant = overlap_from_env();
+    let memory_a = interleave::run_memory(seed, steps, mode, None, plant, None, true).await?;
+    let memory_b = interleave::run_memory(seed, steps, mode, None, plant, None, true).await?;
+    if memory_a.outcome.trace != memory_b.outcome.trace
+        || memory_a.outcome.projection != memory_b.outcome.projection
+    {
+        return Err(diverge_il(
+            seed,
+            "replay",
+            &memory_a.outcome,
+            &memory_b.outcome,
+        ));
+    }
+    let sqlite = interleave::run_sqlite_file(seed, steps, mode, None, plant).await?;
+    let executor = interleave::run_executor(seed, steps, mode, None, plant).await?;
+    for (name, report) in [
+        ("memory", &memory_a),
+        ("sqlite", &sqlite),
+        ("executor", &executor),
+    ] {
+        if !report.outcome.violations.is_empty() {
+            let text = format!(
+                "seed {seed} interleave {name}:\n{}\n{}",
+                report.outcome.violations.join("\n"),
+                report.outcome.trace.join("\n")
+            );
+            let _ = std::fs::write("dst-failure.txt", &text);
+            return Err(text);
+        }
+    }
+    if memory_a.outcome.trace != sqlite.outcome.trace
+        || memory_a.outcome.projection != sqlite.outcome.projection
+    {
+        return Err(diverge_il(
+            seed,
+            "sqlite",
+            &memory_a.outcome,
+            &sqlite.outcome,
+        ));
+    }
+    if memory_a.outcome.trace != executor.outcome.trace
+        || memory_a.outcome.projection != executor.outcome.projection
+    {
+        return Err(diverge_il(
+            seed,
+            "executor",
+            &memory_a.outcome,
+            &executor.outcome,
+        ));
+    }
+    if !memory_a.outcome.violations.is_empty() {
+        let text = format!(
+            "seed {seed} interleave invariants:\n{}\n{}",
+            memory_a.outcome.violations.join("\n"),
+            memory_a.outcome.trace.join("\n")
+        );
+        let _ = std::fs::write("dst-failure.txt", &text);
+        return Err(text);
+    }
+    Ok(SeedReport {
+        seed,
+        config: SimConfig::from_seed(seed),
+        trace_hash: trace_hash(&memory_a.outcome.trace),
+        steps: memory_a.outcome.trace.len(),
+    })
+}
+
+fn diverge_il(seed: u64, which: &str, left: &Outcome, right: &Outcome) -> String {
+    let index = left
+        .trace
+        .iter()
+        .zip(right.trace.iter())
+        .position(|(a, b)| a != b);
+    let detail = if let Some(index) = index {
+        format!(
+            "trace step {index}\n  memory: {}\n  {which}: {}",
+            left.trace[index], right.trace[index]
+        )
+    } else if left.projection != right.projection {
+        format!(
+            "projection\n  memory:\n{}\n  {which}:\n{}",
+            left.projection, right.projection
+        )
+    } else {
+        "projection matched but a replay field did not".into()
+    };
+    let text = format!("seed {seed} interleave diverged on {which}: {detail}");
+    let _ = std::fs::write("dst-failure.txt", &text);
+    text
+}
+
 /// One charge, a lost step commit, a retry on the same provider key, a runtime
 /// drop, then a resume. Runs on the caller's store. The fixed-seed test runs it
 /// on memory, SQLite, and the Durable Object executor.
@@ -149,7 +287,11 @@ pub async fn run_charge_seed(seed: u64) -> Result<(), String> {
             memory.trace, sqlite.trace, executor.trace
         ));
     }
-    for (name, report) in [("memory", &memory), ("sqlite", &sqlite), ("executor", &executor)] {
+    for (name, report) in [
+        ("memory", &memory),
+        ("sqlite", &sqlite),
+        ("executor", &executor),
+    ] {
         if !report.violations.is_empty() {
             return Err(format!(
                 "seed {seed} {name} left the step spec:\n{}\ntrace:\n{}",
@@ -157,7 +299,10 @@ pub async fn run_charge_seed(seed: u64) -> Result<(), String> {
                 report.trace.join("\n")
             ));
         }
-        if report.charges != 1 || report.runs != 2 || !report.keys_stable || report.receipt != "charged"
+        if report.charges != 1
+            || report.runs != 2
+            || !report.keys_stable
+            || report.receipt != "charged"
         {
             return Err(format!(
                 "seed {seed} {name} charge oracle runs={} charges={} stable={} receipt={}",

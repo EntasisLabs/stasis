@@ -683,7 +683,7 @@ Default features are empty. `cargo add stasis-rs` builds the in-memory kernel.
 
 ## How Stasis is tested
 
-Besides unit and backend parity tests, Stasis runs a deterministic simulation suite ([`stasis-sim`](stasis-sim)). A seed generates a script of enqueues, workers, retries, and clock jumps, then injects SQL faults, crashes, a lossy outbox, and a scripted LLM from that same seed. The script runs on the in-memory, SQLite, and Durable Object stores with a simulated clock, and checks that all three end in the same state. The same run checks every step against an independent job-state spec (`stasis-sim/src/model.rs`). When a fault flag is on for that step, a lost commit or a crash is one of the states the spec allows. Every pull request runs a fixed seed set, and a nightly job runs a few hundred more. Any failure replays from its seed:
+Besides unit and backend parity tests, Stasis runs a deterministic simulation suite ([`stasis-sim`](stasis-sim)). A seed generates a script of enqueues, workers, retries, and clock jumps, then injects SQL faults, crashes, a lossy outbox, and a scripted LLM from that same seed. The script runs on the in-memory, SQLite, and Durable Object stores with a simulated clock, and checks that all three end in the same state. The same run checks every step against an independent job-state spec (`stasis-sim/src/model.rs`). When a fault flag is on for that step, a lost commit or a crash is one of the states the spec allows. A second run polls concurrent workers, recovery, and cancel in an order chosen by that seed, on one SQLite file shared by several connections. Every pull request runs a fixed seed set, and a nightly job runs a wider set. Any failure replays from its seed:
 
 ```bash
 DST_SEED=1234 cargo test -p stasis-sim

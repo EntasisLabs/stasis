@@ -160,10 +160,19 @@ impl LeaseKeeper {
         // and the Durable Object SQLite tests drive `process_once` from a
         // synchronous executor. Those paths still heartbeat once before commit.
         #[cfg(not(target_arch = "wasm32"))]
-        let task = tokio::runtime::Handle::try_current().ok().map(|handle| {
+        let task = if crate::infrastructure::runtime::task_seam::installed() {
             let ctx = ctx.clone();
-            handle.spawn(renew_lease(ctx, stop_rx))
-        });
+            let _accepted = crate::infrastructure::runtime::task_seam::spawn_detached(
+                "lease-renew",
+                renew_lease(ctx, stop_rx),
+            );
+            None
+        } else {
+            tokio::runtime::Handle::try_current().ok().map(|handle| {
+                let ctx = ctx.clone();
+                handle.spawn(renew_lease(ctx, stop_rx))
+            })
+        };
         #[cfg(target_arch = "wasm32")]
         let task = {
             let _ = stop_rx;
@@ -202,6 +211,10 @@ impl Drop for LeaseKeeper {
 
 async fn renew_lease(ctx: JobContext, mut stop: watch::Receiver<bool>) {
     let interval = Duration::from_secs((ctx.lease_seconds() / 3).max(1) as u64);
+    if crate::infrastructure::runtime::task_seam::installed() {
+        sim_renew(ctx, stop, interval).await;
+        return;
+    }
     let mut cancel = ctx.cancellation.clone();
     loop {
         if *stop.borrow() || *cancel.borrow() {
@@ -226,6 +239,24 @@ async fn renew_lease(ctx: JobContext, mut stop: watch::Receiver<bool>) {
                     break;
                 }
             }
+        }
+    }
+}
+
+/// Sim clock sleep. Stop is read when the sleep ends, which is a clock jump
+/// or `wake` from the scheduler. Production keeps the `select` loop above.
+async fn sim_renew(ctx: JobContext, stop: watch::Receiver<bool>, interval: Duration) {
+    let cancel = ctx.cancellation.clone();
+    loop {
+        if *stop.borrow() || *cancel.borrow() {
+            break;
+        }
+        crate::infrastructure::runtime::task_seam::sleep(interval).await;
+        if *stop.borrow() || *cancel.borrow() {
+            break;
+        }
+        if ctx.heartbeat().await.is_err() {
+            break;
         }
     }
 }

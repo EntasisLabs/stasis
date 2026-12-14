@@ -23,8 +23,11 @@ pub mod grapheme_sdk_workflow_reflection;
 pub mod grapheme_wasm_workflow_engine;
 #[cfg(feature = "http-client")]
 pub mod http_cluster_command_forwarder;
+#[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+pub mod http_receive;
 #[cfg(feature = "http-client")]
 pub mod http_webhook_event_publisher;
+pub mod id_suffix;
 #[cfg(feature = "llm-genai")]
 pub mod in_memory_ai_chat_response_cache;
 pub mod in_memory_blob_transfer;
@@ -44,7 +47,6 @@ pub mod in_memory_resource_lease_store;
 pub mod in_memory_runtime_metrics;
 pub mod in_memory_thread_store;
 pub mod in_memory_workflow_definition_store;
-pub mod id_suffix;
 pub mod instance_seq;
 #[cfg(feature = "transport-kafka")]
 pub mod kafka_rskafka_transport_publisher;
@@ -55,8 +57,6 @@ pub mod noop_cluster_command_forwarder;
 pub mod noop_cluster_control_event_sink;
 pub mod noop_runtime_metrics;
 pub mod portable_time;
-#[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
-pub mod http_receive;
 #[cfg(feature = "transport-rabbitmq")]
 pub mod rabbitmq_lapin_transport_publisher;
 #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
@@ -94,6 +94,7 @@ pub mod surreal_thread_store;
 #[cfg(feature = "surreal")]
 pub mod surreal_workflow_definition_store;
 pub mod system_clock;
+pub mod task_seam;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tcp_socket_transport_publisher;
 pub mod tokio_channel_event_publisher;

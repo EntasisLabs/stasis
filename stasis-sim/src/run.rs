@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 use stasis::application::orchestration::tool_registry::ToolRegistry;
 use stasis::application::runtime::in_memory_runtime::{JobExecutionOutcome, JobHandler};
 use stasis::application::runtime::job_context::{JobContext, JobResult};
-use stasis::application::runtime::service_map::ServiceMap;
-use stasis::application::runtime::typed_job::JobConsumer;
 use stasis::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS;
 use stasis::application::runtime::retention::RetentionPolicy;
+use stasis::application::runtime::service_map::ServiceMap;
 use stasis::application::runtime::store_runtime::StoreRuntime;
 use stasis::application::runtime::tool_loop_job_handler::ToolLoopJobHandler;
+use stasis::application::runtime::typed_job::JobConsumer;
 use stasis::domain::errors::{Result, StasisError};
 use stasis::domain::runtime::inbound_trigger::{
     INBOUND_TRIGGER_SCHEMA_VERSION_V1, InboundProtocol,
@@ -78,6 +78,10 @@ impl JobHandler for SimHandler {
     }
 
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome> {
+        // With the sim scheduler installed this stays pending until another
+        // task is allowed to run. Sequential runs have no scheduler, so the
+        // yield is ready on this same poll.
+        stasis::infrastructure::runtime::task_seam::coop_yield().await;
         if self.heal.load(Ordering::SeqCst) {
             return Ok(JobExecutionOutcome::Success {
                 output_provenance: None,
@@ -163,19 +167,20 @@ where
     }
 }
 
-struct Rig {
-    clock: Arc<SimClock>,
-    heal: Arc<AtomicBool>,
-    handler_seed: u64,
-    publisher: LossyPublisher,
-    chat: Arc<ScriptedChat>,
-    tools: Arc<dyn ToolRegistry>,
-    config: SimConfig,
-    seed: u64,
+#[derive(Clone)]
+pub(crate) struct Rig {
+    pub(crate) clock: Arc<SimClock>,
+    pub(crate) heal: Arc<AtomicBool>,
+    pub(crate) handler_seed: u64,
+    pub(crate) publisher: LossyPublisher,
+    pub(crate) chat: Arc<ScriptedChat>,
+    pub(crate) tools: Arc<dyn ToolRegistry>,
+    pub(crate) config: SimConfig,
+    pub(crate) seed: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn boot<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn boot<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
     rig: &Rig,
     first: bool,
@@ -368,6 +373,7 @@ where
             &line,
             false,
             faults,
+            false,
         )
         .await?;
     }
@@ -386,6 +392,7 @@ where
             "",
             true,
             faults,
+            false,
         )
         .await?;
     }
@@ -518,7 +525,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn record_oracle<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn record_oracle<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
     rig: &Rig,
     oracle: &mut OracleState,
@@ -528,6 +535,7 @@ async fn record_oracle<J, R, O, A, W, Cn, I, L>(
     line: &str,
     quiesce: bool,
     faults: &FaultPlan,
+    overlap: bool,
 ) -> Result<()>
 where
     J: JobStore + Clone + 'static,
@@ -565,7 +573,7 @@ where
         stale_fence_valid,
     )
     .await?;
-    for item in oracles::evaluate(oracle, &snap, faults.plant, quiesce) {
+    for item in oracles::evaluate(oracle, &snap, faults.plant, quiesce, overlap) {
         violations.push(format!("seed {seed} {item}"));
     }
     Ok(())
@@ -667,7 +675,7 @@ fn op_prefix(op: &Op) -> &'static str {
     }
 }
 
-async fn perform<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn perform<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
     rig: &Rig,
     faults: &FaultPlan,
@@ -872,7 +880,7 @@ fn queue_name(queue: u8) -> String {
     format!("q{queue}")
 }
 
-async fn observe_and_admit<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn observe_and_admit<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
     clock: &SimClock,
     spec: &mut model::Spec,
@@ -903,6 +911,47 @@ where
         None => spec.admit_boot(&observed),
         Some(op) => spec.admit(op, faults, &observed),
     }
+}
+
+pub(crate) async fn admit_wave<J, R, O, A, W, Cn, I, L>(
+    runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    clock: &SimClock,
+    spec: &mut model::Spec,
+    ops: &[Op],
+    faults: &FaultPlan,
+) -> std::result::Result<(), String>
+where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    if ops.len() <= 1 {
+        return observe_and_admit(runtime, clock, spec, ops.first(), faults).await;
+    }
+    let mut observed: Snapshot = model::snapshot_from(runtime)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut keys = spec.resource_keys();
+    for op in ops {
+        if let Op::Lease { resource, .. } = op {
+            keys.insert(format!("res-{resource}"));
+        }
+    }
+    model::attach_leases(runtime, &mut observed, &keys)
+        .await
+        .map_err(|err| err.to_string())?;
+    model::probe_fences(runtime, &observed, clock.now())
+        .await
+        .map_err(|err| err.to_string())?;
+    if model::planted_bug_enabled() {
+        model::plant_illegal_success(&mut observed);
+    }
+    spec.admit_concurrent(ops, faults, &observed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1049,7 +1098,7 @@ fn monotonic(
     seen.insert(id.to_string(), value);
 }
 
-async fn liveness<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn liveness<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
     now: DateTime<Utc>,
     violations: &mut Vec<String>,
@@ -1096,7 +1145,7 @@ where
     Ok(())
 }
 
-async fn project<J, R, O, A, W, Cn, I, L>(
+pub(crate) async fn project<J, R, O, A, W, Cn, I, L>(
     runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
 ) -> Result<String>
 where
@@ -1243,9 +1292,7 @@ where
     I: InboundTriggerStore + Clone + 'static,
     L: ResourceLeaseStore + Clone + 'static,
 {
-    runtime.register_consumer(ChargeHandler {
-        gate: gate.clone(),
-    })?;
+    runtime.register_consumer(ChargeHandler { gate: gate.clone() })?;
     let mut services = ServiceMap::new();
     services.insert(LoseStepCommit::times(lose))?;
     runtime.set_app_services(Arc::new(services));
@@ -1297,11 +1344,12 @@ where
         seen: Mutex::new(None),
     });
     arm_charge(&mut runtime, &gate, 1)?;
-    let mut spec = model::Spec::boot(seed, &config, now).with_handler(model::HandlerModel::ChargeWait {
-        signal_type: "sim.approved".into(),
-        correlation: "job-1".into(),
-        timeout_secs: 86_400,
-    });
+    let mut spec =
+        model::Spec::boot(seed, &config, now).with_handler(model::HandlerModel::ChargeWait {
+            signal_type: "sim.approved".into(),
+            correlation: "job-1".into(),
+            timeout_secs: 86_400,
+        });
     let quiet = FaultPlan::default();
     let mut trace = Vec::new();
     let mut violations = Vec::new();
@@ -1337,7 +1385,10 @@ where
         &runtime,
         &clock,
         &mut spec,
-        &Op::Process { queue: 0, worker: 0 },
+        &Op::Process {
+            queue: 0,
+            worker: 0,
+        },
         &lost,
         &mut violations,
     )
@@ -1363,7 +1414,10 @@ where
         &runtime,
         &clock,
         &mut spec,
-        &Op::Process { queue: 0, worker: 0 },
+        &Op::Process {
+            queue: 0,
+            worker: 0,
+        },
         &quiet,
         &mut violations,
     )
@@ -1386,7 +1440,12 @@ where
     trace.push("crash after-step".into());
 
     let signaled = runtime
-        .signal("job-1", Approved { approver: "dana".into() })
+        .signal(
+            "job-1",
+            Approved {
+                approver: "dana".into(),
+            },
+        )
         .await
         .map(|ok| ok.to_string());
     trace.push(format!("signal {}", show_result(&signaled)));
@@ -1405,7 +1464,10 @@ where
         &runtime,
         &clock,
         &mut spec,
-        &Op::Process { queue: 0, worker: 0 },
+        &Op::Process {
+            queue: 0,
+            worker: 0,
+        },
         &quiet,
         &mut violations,
     )
