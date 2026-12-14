@@ -156,11 +156,14 @@ struct LeaseKeeper {
 impl LeaseKeeper {
     fn start(ctx: JobContext) -> Self {
         let (stop, stop_rx) = watch::channel(false);
+        // Spawn only inside a Tokio runtime. Wasm has no `Send` worker tasks,
+        // and the Durable Object SQLite tests drive `process_once` from a
+        // synchronous executor. Those paths still heartbeat once before commit.
         #[cfg(not(target_arch = "wasm32"))]
-        let task = {
+        let task = tokio::runtime::Handle::try_current().ok().map(|handle| {
             let ctx = ctx.clone();
-            Some(tokio::spawn(renew_lease(ctx, stop_rx)))
-        };
+            handle.spawn(renew_lease(ctx, stop_rx))
+        });
         #[cfg(target_arch = "wasm32")]
         let task = {
             let _ = stop_rx;
