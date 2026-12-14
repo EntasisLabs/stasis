@@ -39,6 +39,7 @@ pub mod in_memory_federated_bus;
 pub mod in_memory_inbound_trigger_store;
 pub mod in_memory_job_continuation_store;
 pub mod in_memory_ownership_handoff_store;
+pub mod in_memory_poison_store;
 pub mod in_memory_resource_lease_store;
 pub mod in_memory_runtime_metrics;
 pub mod in_memory_thread_store;
@@ -53,6 +54,8 @@ pub mod noop_cluster_command_forwarder;
 pub mod noop_cluster_control_event_sink;
 pub mod noop_runtime_metrics;
 pub mod portable_time;
+#[cfg(all(not(target_arch = "wasm32"), feature = "transport-http"))]
+pub mod http_receive;
 #[cfg(feature = "transport-rabbitmq")]
 pub mod rabbitmq_lapin_transport_publisher;
 #[cfg(all(not(target_arch = "wasm32"), feature = "transport-rabbitmq"))]
@@ -77,6 +80,8 @@ pub mod surreal_job_continuation_store;
 pub mod surreal_job_store;
 #[cfg(feature = "surreal")]
 pub mod surreal_outbox_store;
+#[cfg(feature = "surreal")]
+pub mod surreal_poison_store;
 #[cfg(feature = "surreal")]
 pub mod surreal_recurring_store;
 #[cfg(feature = "surreal")]

@@ -455,7 +455,22 @@ RabbitMQ (feature `transport-rabbitmq`) uses the same chain. The address has no 
 )
 ```
 
-`serve_inbox` runs that listener. It acks only after the job is committed, rejects poison messages without requeue, and reconnects with backoff from 250ms to 8s. HTTP and Kafka source types are reserved for a later listener.
+`serve_inbox` runs that listener. It acks only after the job is committed, rejects poison messages without requeue, and reconnects with backoff from 250ms to 8s.
+
+HTTP (feature `transport-http`, native only) uses the same registration. Mount `http_router` on a server you already run, or set `listen` and let `serve_inbox` bind it. The response is `202` only after the job is committed. `Idempotency-Key` is required. A duplicate key returns the same job id. A bad request is 4xx. A store or capacity failure is `503` with `Retry-After` and does not admit the message. The API key, when required, is a credential name:
+
+```text
+.credential("orders-hook", "the-api-key-value")
+.consumer::<OrderPlaced>(Handler)
+.requires::<String>()
+.from(
+    Transport::http("/orders")
+        .listen("127.0.0.1:8080")
+        .credential_ref("orders-hook"),
+)
+```
+
+`requires::<T>()` fails `build` when that service was not registered, and the error lists every missing service. A poison rejection (RabbitMQ `requeue = false`, or an HTTP 4xx) also writes a capped poison row. `list_poison_records` reads it, and the dashboard shows it at `/inspect/poison`. Kafka stays reserved.
 
 ### Leases and fencing tokens
 

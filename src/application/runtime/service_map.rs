@@ -44,6 +44,10 @@ impl ServiceMap {
             .and_then(|service| service.downcast::<T>().ok())
     }
 
+    pub fn contains_id(&self, id: std::any::TypeId) -> bool {
+        self.services.contains_key(&id)
+    }
+
     pub fn require<T>(&self) -> Result<Arc<T>>
     where
         T: Send + Sync + 'static,

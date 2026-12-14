@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (2, MIGRATION_V2),
     (3, MIGRATION_V3),
     (4, MIGRATION_V4),
+    (5, MIGRATION_V5),
 ];
 
 /// One row payload, not the whole runtime. Durable Object SQLite rejects larger rows.
@@ -584,4 +585,19 @@ CREATE INDEX IF NOT EXISTS idx_tag_node ON semantic_tag_index (tenant_id, node_i
 CREATE INDEX IF NOT EXISTS idx_cal_session ON calibration (session_id);
 CREATE INDEX IF NOT EXISTS idx_cal_tenant_session ON calibration (tenant_id, session_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoint_scope ON sync_checkpoint (tenant_id, session_id, connector_id);
+"#;
+
+pub const MIGRATION_V5: &str = r#"
+CREATE TABLE poison_record (
+    poison_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    idempotency_key TEXT,
+    message_id TEXT,
+    body_sha256 TEXT NOT NULL,
+    body_preview TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
+CREATE INDEX idx_poison_recorded ON poison_record (recorded_at, poison_id);
 "#;
