@@ -630,13 +630,9 @@ impl StasisRuntimeBuilder {
             .clock
             .clone()
             .unwrap_or_else(RuntimeFactory::default_clock);
-        let id_generator = self
-            .id_generator
-            .clone()
-            .unwrap_or_else(RuntimeFactory::default_id_generator);
+        let id_generator = self.id_generator.clone();
         let mut runtime =
-            RuntimeFactory::build_with(self.backend, Some(clock.clone()), Some(id_generator))
-                .await?;
+            RuntimeFactory::build_with(self.backend, Some(clock.clone()), id_generator).await?;
         #[cfg(feature = "llm-genai")]
         let mut chat_middlewares = self.chat_middlewares;
 

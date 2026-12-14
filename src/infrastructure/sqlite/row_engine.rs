@@ -523,6 +523,7 @@ pub(crate) fn insert_fresh(
 }
 
 pub(crate) fn allocate_id(io: &mut dyn SqlIo, prefix: &str) -> Result<String> {
+    raise_sequence_floor(io)?;
     let rows = io.query(
         "INSERT INTO runtime_id_alloc (id, next) VALUES (1, 1) \
          ON CONFLICT(id) DO UPDATE SET next = next + 1 \
@@ -537,6 +538,39 @@ pub(crate) fn allocate_id(io: &mut dyn SqlIo, prefix: &str) -> Result<String> {
         return Err(err("identifier sequence exhausted"));
     }
     Ok(format!("{prefix}-{next}"))
+}
+
+fn raise_sequence_floor(io: &mut dyn SqlIo) -> Result<()> {
+    let mut floor = 0u64;
+    for sql in [
+        "SELECT job_id FROM runtime_job",
+        "SELECT continuation_id FROM runtime_continuation",
+        "SELECT child_job_id FROM runtime_continuation WHERE child_job_id IS NOT NULL",
+        "SELECT event_id FROM runtime_event",
+        "SELECT poison_id FROM poison_record",
+    ] {
+        for row in io.query(sql, &[])? {
+            if let Some(suffix) =
+                crate::infrastructure::runtime::id_suffix::trailing_counter(&row.text(0)?)
+            {
+                floor = floor.max(suffix);
+            }
+        }
+    }
+    if floor == 0 {
+        return Ok(());
+    }
+    let current = match io
+        .query("SELECT next FROM runtime_id_alloc WHERE id = 1", &[])?
+        .first()
+    {
+        Some(row) => u64::try_from(row.i64(0)?).unwrap_or(0),
+        None => 0,
+    };
+    if floor > current {
+        set_sequence(io, floor)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn set_sequence(io: &mut dyn SqlIo, next: u64) -> Result<()> {
@@ -1784,7 +1818,8 @@ fn load_steps_where(
 fn put_step(snap: &mut Snapshot, payload: String) -> Result<()> {
     check_payload(&payload)?;
     let step: crate::domain::runtime::step::StepRecord = decode_json(&payload)?;
-    let id = crate::domain::runtime::step::step_storage_id(&step.job_id, step.generation, &step.name);
+    let id =
+        crate::domain::runtime::step::step_storage_id(&step.job_id, step.generation, &step.name);
     snap.step_payload.insert(id.clone(), payload);
     snap.state.steps.insert(id, step);
     Ok(())
@@ -1801,9 +1836,7 @@ fn load_step_scopes_where(
     params: &[SqlValue],
 ) -> Result<()> {
     let rows = io.query(
-        &format!(
-            "SELECT job_id, CAST(generation AS TEXT) FROM runtime_step_scope WHERE {filter}"
-        ),
+        &format!("SELECT job_id, CAST(generation AS TEXT) FROM runtime_step_scope WHERE {filter}"),
         params,
     )?;
     for row in rows {

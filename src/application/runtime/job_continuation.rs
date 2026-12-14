@@ -141,7 +141,7 @@ impl<C: StasisJob> ContinuationBuilder<C> {
         let declared = C::declaration();
         let retry = self.retry.unwrap_or(declared.retry);
         let payload_ref = encode_typed_payload(&self.payload)?;
-        let id = self.id_generator.try_next_id("continuation")?;
+        let id = self.id_generator.allocate("continuation").await?;
         let created_at = self.clock.now();
         let record = JobContinuation {
             id: id.clone(),

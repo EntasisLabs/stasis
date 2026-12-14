@@ -174,29 +174,29 @@ impl JobHandler for PromptChatJobHandler {
             Ok(response) => response,
             Err(err) => {
                 let error = err.to_string();
-                return Ok(JobExecutionOutcome::FatalFailure {
-                    message: error.clone(),
-                    execution_id: None,
-                    diagnostics: Some(
-                        json!({
-                            "provider": "stasis-pipeline",
-                            "status": "failure",
-                            "error": error,
-                            "policy_profile": execution_context.policy_profile_clone(),
-                            "model_hint": execution_context.model_hint_clone(),
-                            "memory_recall": build_runtime_failure_memory_recall_section(
-                                execution_context.memory_reader_enabled(),
-                                memory_recall_error,
-                            ),
-                            "identity_context": build_runtime_failure_identity_context_section(
-                                execution_context.identity_enabled(),
-                                identity_summary,
-                                identity_error,
-                            ),
-                        })
-                        .to_string(),
+                let diagnostics = json!({
+                    "provider": "stasis-pipeline",
+                    "status": "failure",
+                    "error": error,
+                    "policy_profile": execution_context.policy_profile_clone(),
+                    "model_hint": execution_context.model_hint_clone(),
+                    "memory_recall": build_runtime_failure_memory_recall_section(
+                        execution_context.memory_reader_enabled(),
+                        memory_recall_error,
                     ),
-                });
+                    "identity_context": build_runtime_failure_identity_context_section(
+                        execution_context.identity_enabled(),
+                        identity_summary,
+                        identity_error,
+                    ),
+                })
+                .to_string();
+                return Ok(
+                    crate::application::runtime::provider_retry::outcome_from_provider_error(
+                        &error,
+                        diagnostics,
+                    ),
+                );
             }
         };
 

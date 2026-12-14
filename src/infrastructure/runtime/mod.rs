@@ -44,6 +44,7 @@ pub mod in_memory_resource_lease_store;
 pub mod in_memory_runtime_metrics;
 pub mod in_memory_thread_store;
 pub mod in_memory_workflow_definition_store;
+pub mod id_suffix;
 pub mod instance_seq;
 #[cfg(feature = "transport-kafka")]
 pub mod kafka_rskafka_transport_publisher;
@@ -70,6 +71,8 @@ pub mod surreal_delivery_endpoint_store;
 pub mod surreal_durable_wait_store;
 #[cfg(feature = "surreal")]
 pub mod surreal_endpoint_delivery_status_store;
+#[cfg(all(feature = "surreal", not(target_arch = "wasm32")))]
+pub mod surreal_ids;
 #[cfg(feature = "surreal")]
 pub mod surreal_inbound_trigger_store;
 #[cfg(feature = "surreal")]

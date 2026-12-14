@@ -141,7 +141,7 @@ pub async fn accept_inbound_trigger(
     // The receipt store stays in the signature for callers that still hold one.
     // Admission writes the receipt inside the job store's transaction.
     let _ = receipts;
-    let job_id = ids.try_next_id("job")?;
+    let job_id = ids.allocate("job").await?;
     let now = clock.now();
     let correlation_id = trigger
         .correlation_id

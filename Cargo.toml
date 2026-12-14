@@ -279,6 +279,13 @@ locus-surreal-adapter = { version = "0.2.0", optional = true, default-features =
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# `start_paused` and `tokio::time::advance` in the lease tests. Dev-only, so a
+# library build does not turn on the test clock.
+tokio = { version = "1.54.1", features = ["macros", "rt", "time", "test-util"] }
+
+[[example]]
+name = "check_job_outcome"
+required-features = ["sqlite"]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

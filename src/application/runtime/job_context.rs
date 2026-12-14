@@ -215,6 +215,10 @@ impl JobContext {
         self.services.clock.as_ref()
     }
 
+    pub(crate) fn lease_seconds(&self) -> i64 {
+        self.lease_seconds
+    }
+
     pub async fn heartbeat(&self) -> Result<()> {
         let grant = self
             .execution_grant
@@ -268,7 +272,8 @@ impl JobContext {
         let event_id = self
             .services
             .id_generator
-            .try_next_id(&format!("evt-{}", self.job_id))?;
+            .allocate(&format!("evt-{}", self.job_id))
+            .await?;
         let grant = self
             .execution_grant
             .as_ref()
@@ -315,7 +320,7 @@ impl JobContext {
         let payload_ref = serde_json::to_string(&envelope)
             .map_err(|err| StasisError::PortFailure(format!("serialize child job: {err}")))?;
         let now = self.services.clock.now();
-        let id = self.services.id_generator.try_next_id("job")?;
+        let id = self.services.id_generator.allocate("job").await?;
         let grant = self
             .execution_grant
             .as_ref()
@@ -384,7 +389,11 @@ impl JobContext {
     /// with a step reset bumps the generation, and the key changes with it.
     pub async fn step_key(&self, name: &str) -> JobResult<String> {
         validate_step_name(name)?;
-        let generation = self.services.job_store.step_generation(&self.job_id).await?;
+        let generation = self
+            .services
+            .job_store
+            .step_generation(&self.job_id)
+            .await?;
         Ok(crate::domain::runtime::step::step_provider_key(
             &self.job_id,
             generation,
@@ -438,18 +447,20 @@ impl JobContext {
     {
         validate_step_name(name)?;
         {
-            let mut seen = self.seen_steps.lock().map_err(|_| {
-                JobConsumeError::Fatal("step name set lock poisoned".into())
-            })?;
+            let mut seen = self
+                .seen_steps
+                .lock()
+                .map_err(|_| JobConsumeError::Fatal("step name set lock poisoned".into()))?;
             if !seen.insert(name.to_string()) {
                 return Err(JobConsumeError::Fatal(format!(
                     "step `{name}` was already used in this attempt"
                 )));
             }
         }
-        let grant = self.execution_grant.as_ref().ok_or_else(|| {
-            StasisError::PortFailure("native execution grant missing".into())
-        })?;
+        let grant = self
+            .execution_grant
+            .as_ref()
+            .ok_or_else(|| StasisError::PortFailure("native execution grant missing".into()))?;
         if let Some(stored) = self.services.job_store.read_step(grant, name).await? {
             return decode_step(&stored.result_json);
         }
@@ -472,9 +483,8 @@ impl JobContext {
                 "step result commit lost before it became durable",
             ));
         }
-        let result_json = serde_json::to_string(&value).map_err(|err| {
-            JobConsumeError::Fatal(format!("serialize step `{name}`: {err}"))
-        })?;
+        let result_json = serde_json::to_string(&value)
+            .map_err(|err| JobConsumeError::Fatal(format!("serialize step `{name}`: {err}")))?;
         if result_json.len() > crate::domain::runtime::step::MAX_STEP_RESULT_BYTES {
             return Err(JobConsumeError::Fatal(format!(
                 "step `{name}` result exceeds {} bytes",
@@ -606,8 +616,7 @@ impl StepKey {
 }
 
 fn validate_step_name(name: &str) -> JobResult<()> {
-    crate::domain::runtime::step::validate_step_name(name)
-        .map_err(JobConsumeError::Fatal)
+    crate::domain::runtime::step::validate_step_name(name).map_err(JobConsumeError::Fatal)
 }
 
 fn decode_step<T: DeserializeOwned>(payload: &str) -> JobResult<T> {
