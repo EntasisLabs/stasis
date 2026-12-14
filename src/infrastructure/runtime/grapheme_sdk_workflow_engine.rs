@@ -3,10 +3,9 @@ use grapheme_sdk::{GraphemeEngine, GraphemeSdkError};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::task;
-use tokio::time;
 
 use crate::domain::errors::{Result, StasisError};
+use crate::application::runtime::task_seam::{self, BlockFail};
 use crate::ports::outbound::runtime::workflow_engine::{WorkflowEngine, WorkflowExecutionOutput};
 
 pub struct GraphemeSdkWorkflowEngine {
@@ -158,7 +157,8 @@ impl WorkflowEngine for GraphemeSdkWorkflowEngine {
         let state_current_owned = state_current.cloned();
         let guardrails = self.guardrails.clone();
         let engine = Arc::clone(&self.engine);
-        let handle = task::spawn_blocking(move || {
+        let timeout = self.guardrails.execution_timeout;
+        let result = task_seam::blocking_timeout(timeout, move || {
             if let Some(initial_state_current) = state_current_owned {
                 let state_engine = GraphemeEngine::builder()
                     .with_max_steps(guardrails.max_steps)
@@ -169,17 +169,18 @@ impl WorkflowEngine for GraphemeSdkWorkflowEngine {
             } else {
                 engine.execute_source(&source_owned)
             }
-        });
-        let result = time::timeout(self.guardrails.execution_timeout, handle)
-            .await
-            .map_err(|_| {
-                StasisError::PortFailure(format!(
-                    "grapheme policy violation: execution timed out after {} ms",
-                    self.guardrails.execution_timeout.as_millis()
-                ))
-            })?
-            .map_err(|e| StasisError::PortFailure(format!("grapheme sdk worker join error: {e}")))?
-            .map_err(Self::map_error)?;
+        })
+        .await
+        .map_err(|err| match err {
+            BlockFail::Timeout => StasisError::PortFailure(format!(
+                "grapheme policy violation: execution timed out after {} ms",
+                timeout.as_millis()
+            )),
+            BlockFail::Join(message) => {
+                StasisError::PortFailure(format!("grapheme sdk worker join error: {message}"))
+            }
+        })?
+        .map_err(Self::map_error)?;
 
         Ok(WorkflowExecutionOutput {
             run_id: format!("grapheme:{}", result.artifact_id),

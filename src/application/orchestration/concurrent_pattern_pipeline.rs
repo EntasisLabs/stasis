@@ -17,10 +17,10 @@ use crate::application::runtime::concurrent_tool_branch_memory::{
     prepare_concurrent_tool_branch, store_concurrent_tool_branch_memory,
 };
 use crate::domain::errors::{Result, StasisError};
+use crate::application::runtime::task_seam;
 use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 use crate::ports::outbound::memory::memory_context_reader::MemoryContextReader;
 use crate::ports::outbound::memory::memory_context_writer::MemoryContextWriter;
-use tokio::task::JoinSet;
 
 #[derive(Clone, Debug)]
 pub struct ConcurrentPatternBranch {
@@ -180,7 +180,7 @@ impl ConcurrentPatternPipeline {
             default_memory_policy: Arc::new(default_memory_policy),
         };
 
-        let mut join_set: JoinSet<Result<ConcurrentPatternBranchResult>> = JoinSet::new();
+        let mut branches_to_run = Vec::new();
 
         for branch in branches {
             let prompt_pipeline = self.prompt_pipeline.clone();
@@ -190,7 +190,7 @@ impl ConcurrentPatternPipeline {
             let identity_memory_store = self.identity_memory_store.clone();
             let shared_inputs = shared_inputs.clone();
 
-            join_set.spawn(async move {
+            branches_to_run.push(async move {
                 let ConcurrentPatternBranch {
                     branch_id,
                     user_prompt_template,
@@ -319,13 +319,7 @@ impl ConcurrentPatternPipeline {
             });
         }
 
-        let mut results = Vec::new();
-        while let Some(joined) = join_set.join_next().await {
-            let result = joined.map_err(|err| {
-                StasisError::PortFailure(format!("concurrent pattern join failure: {err}"))
-            })??;
-            results.push(result);
-        }
+        let mut results = task_seam::join_spawned(branches_to_run).await?;
 
         results.sort_by(|a, b| a.branch_id.cmp(&b.branch_id));
 

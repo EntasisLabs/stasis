@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use crate::infrastructure::runtime::instance_seq::InstanceSeq;
 use crate::infrastructure::runtime::system_clock::SystemClock;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 
-use crate::domain::errors::Result;
+use crate::domain::errors::{Result, StasisError};
 
 use super::codec::{encode_time, sql_err};
 use super::executor::{
@@ -33,6 +34,9 @@ pub struct SqliteSession {
     path: String,
     /// Simulation hook. `None` on every session the runtime opens itself.
     faults: Option<Arc<dyn SqlFaultHook>>,
+    /// When set, `SQLITE_BUSY` is returned immediately as `sqlite busy`
+    /// instead of sleeping in `busy_timeout`. Production leaves this false.
+    busy_error: Arc<AtomicBool>,
 }
 
 fn process_memory_names() -> &'static InstanceSeq {
@@ -93,6 +97,7 @@ impl SqliteSession {
             conn: Arc::new(Mutex::new(conn)),
             path,
             faults: None,
+            busy_error: Arc::new(AtomicBool::new(false)),
         };
         session.migrate()?;
         Ok(session)
@@ -140,7 +145,7 @@ impl SqliteSession {
     pub fn execute(&self, sql: &str, params: impl rusqlite::Params) -> Result<usize> {
         let conn = self.lock()?;
         conn.execute(sql, params)
-            .map_err(|err| sql_err("sqlite execute", err))
+            .map_err(|err| self.fail("sqlite execute", err))
     }
 
     pub fn query_map<T, P, F>(&self, sql: &str, params: P, mut map: F) -> Result<Vec<T>>
@@ -151,13 +156,13 @@ impl SqliteSession {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(sql)
-            .map_err(|err| sql_err("sqlite prepare", err))?;
+            .map_err(|err| self.fail("sqlite prepare", err))?;
         let rows = stmt
             .query_map(params, |row| map(row))
-            .map_err(|err| sql_err("sqlite query", err))?;
+            .map_err(|err| self.fail("sqlite query", err))?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row.map_err(|err| sql_err("sqlite read row", err))?);
+            out.push(row.map_err(|err| self.fail("sqlite read row", err))?);
         }
         Ok(out)
     }
@@ -170,13 +175,33 @@ impl SqliteSession {
         let conn = self.lock()?;
         conn.query_row(sql, params, map)
             .optional()
-            .map_err(|err| sql_err("sqlite query", err))
+            .map_err(|err| self.fail("sqlite query", err))
     }
 
     /// Install a simulation hook. Production callers leave this unset.
     pub fn with_fault_hook(mut self, hook: Arc<dyn SqlFaultHook>) -> Self {
         self.faults = Some(hook);
         self
+    }
+
+    /// `busy_timeout(0)` and map `SQLITE_BUSY` to [`StasisError`] text `sqlite busy`.
+    ///
+    /// A sim that shares one file across connections uses this so a lock conflict
+    /// is an error the scheduler can record. The default session still waits five
+    /// seconds, which is the production timeout.
+    pub fn surface_busy(&self) -> Result<()> {
+        self.busy_error.store(true, Ordering::SeqCst);
+        let conn = self.lock()?;
+        conn.busy_timeout(Duration::ZERO)
+            .map_err(|err| self.fail("set sqlite busy timeout", err))?;
+        Ok(())
+    }
+
+    fn fail(&self, prefix: &str, err: rusqlite::Error) -> StasisError {
+        if self.busy_error.load(Ordering::SeqCst) && is_busy(&err) {
+            return StasisError::PortFailure(format!("{prefix}: sqlite busy"));
+        }
+        sql_err(prefix, err)
     }
 
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -222,10 +247,10 @@ impl SqliteSession {
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|err| sql_err("begin sqlite transaction", err))?;
+            .map_err(|err| self.fail("begin sqlite transaction", err))?;
         let value = f(&tx)?;
         tx.commit()
-            .map_err(|err| sql_err("commit sqlite transaction", err))?;
+            .map_err(|err| self.fail("commit sqlite transaction", err))?;
         Ok(value)
     }
 
@@ -286,6 +311,19 @@ impl SqlIo for TxIo<'_, '_> {
             }
         }
         Ok(out)
+    }
+}
+
+fn is_busy(err: &rusqlite::Error) -> bool {
+    match err {
+        rusqlite::Error::SqliteFailure(code, _) => {
+            code.code == rusqlite::ErrorCode::DatabaseBusy
+                || code.code == rusqlite::ErrorCode::DatabaseLocked
+        }
+        other => {
+            let text = other.to_string();
+            text.contains("database is locked") || text.contains("SQLITE_BUSY")
+        }
     }
 }
 

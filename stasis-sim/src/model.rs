@@ -278,6 +278,65 @@ impl Spec {
         self.finish(&format!("{op:?}"), &next, observed)
     }
 
+    /// Every linearization of `ops`, plus a stale commit: one `Process` leases
+    /// and the other ops run before that commit lands. The observed snapshot
+    /// has to match one of those worlds. Waves are at most three ops.
+    pub fn admit_concurrent(
+        &mut self,
+        ops: &[Op],
+        faults: &FaultPlan,
+        observed: &Snapshot,
+    ) -> Result<(), String> {
+        if ops.len() <= 1 {
+            return match ops.first() {
+                Some(op) => self.admit(op, faults, observed),
+                None => Ok(()),
+            };
+        }
+        let mut matched = Vec::new();
+        for perm in permutations(ops) {
+            let worlds = fold_ops(
+                &self.worlds,
+                &perm,
+                faults,
+                observed,
+                &self.config,
+                &self.handler,
+            );
+            for world in worlds {
+                if world.snapshot() == *observed && !matched.contains(&world) {
+                    matched.push(world);
+                }
+            }
+        }
+        for (index, op) in ops.iter().enumerate() {
+            let Op::Process { queue, worker } = op else {
+                continue;
+            };
+            let mut held = Vec::new();
+            for world in &self.worlds {
+                if let Some(next) = world.hold_process(*queue, *worker) {
+                    held.push(next);
+                }
+            }
+            if held.is_empty() {
+                continue;
+            }
+            let mut rest = Vec::with_capacity(ops.len() - 1);
+            rest.extend_from_slice(&ops[..index]);
+            rest.extend_from_slice(&ops[index + 1..]);
+            for perm in permutations(&rest) {
+                let worlds = fold_ops(&held, &perm, faults, observed, &self.config, &self.handler);
+                for world in worlds {
+                    if world.snapshot() == *observed && !matched.contains(&world) {
+                        matched.push(world);
+                    }
+                }
+            }
+        }
+        self.finish(&format!("interleave {ops:?}"), &matched, observed)
+    }
+
     /// A signal whose type is not the harness `sim.signal` event.
     pub fn admit_signal(
         &mut self,
@@ -340,6 +399,47 @@ impl Spec {
         self.worlds = dedup(matched);
         self.prev = observed.clone();
         Ok(())
+    }
+}
+
+fn fold_ops(
+    start: &[World],
+    ops: &[Op],
+    faults: &FaultPlan,
+    observed: &Snapshot,
+    config: &SimConfig,
+    handler: &HandlerModel,
+) -> Vec<World> {
+    let mut frontier = start.to_vec();
+    for op in ops {
+        let mut next = Vec::new();
+        for world in &frontier {
+            next.extend(world.successors(op, faults, observed, config, handler));
+        }
+        frontier = dedup(next);
+        if frontier.len() > 512 {
+            frontier.truncate(512);
+        }
+    }
+    frontier
+}
+
+fn permutations(ops: &[Op]) -> Vec<Vec<Op>> {
+    let mut items = ops.to_vec();
+    let mut out = Vec::new();
+    permute(&mut items, 0, &mut out);
+    out
+}
+
+fn permute(items: &mut [Op], start: usize, out: &mut Vec<Vec<Op>>) {
+    if start + 1 >= items.len() {
+        out.push(items.to_vec());
+        return;
+    }
+    for index in start..items.len() {
+        items.swap(start, index);
+        permute(items, start + 1, out);
+        items.swap(start, index);
     }
 }
 
@@ -843,10 +943,7 @@ impl World {
             Op::Cancel { n } => {
                 let mut world = self.clone();
                 let id = format!("job-{n}");
-                let live = world
-                    .jobs
-                    .get(&id)
-                    .is_some_and(|job| !terminal(job.state));
+                let live = world.jobs.get(&id).is_some_and(|job| !terminal(job.state));
                 if let Some(job) = world.jobs.get_mut(&id) {
                     cancel(job);
                 }
@@ -997,6 +1094,21 @@ impl World {
         self.keys
             .insert(job.idempotency_key.clone(), job.id.clone());
         self.jobs.insert(job.id.clone(), job);
+    }
+
+    /// Lease and mark running, and do not commit. `None` when nothing is due.
+    fn hold_process(&self, queue: u8, worker: u8) -> Option<World> {
+        let base = self.recover_all();
+        let id = select(&base, queue)?;
+        let mut world = base;
+        let now = world.now;
+        let generation = draw(&mut world.generations, &id);
+        let worker = format!("w{worker}");
+        if let Some(job) = world.jobs.get_mut(&id) {
+            acquire(job, generation, &worker, now);
+            mark_running(job);
+        }
+        Some(world)
     }
 
     fn process(

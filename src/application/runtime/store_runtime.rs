@@ -566,7 +566,19 @@ where
     }
 
     pub async fn replay_lifecycle(&self) -> Result<usize> {
-        let _delivery = self.lifecycle_delivery.lock().await;
+        // The sim scheduler is single-threaded. Tokio's fair `lock` can queue
+        // behind a waiter the scheduler will not poll, even when `try_lock`
+        // can take the free permit. Production still awaits `lock`.
+        let _delivery = if crate::application::runtime::task_seam::installed() {
+            loop {
+                if let Ok(guard) = self.lifecycle_delivery.try_lock() {
+                    break guard;
+                }
+                crate::application::runtime::task_seam::coop_yield().await;
+            }
+        } else {
+            self.lifecycle_delivery.lock().await
+        };
         let pending = self.job_store.pending_lifecycle().await?;
         let count = pending.len();
         for (key, receipt) in pending {

@@ -27,6 +27,9 @@ pub enum PlantedBug {
     DuplicateLease,
     OutboxLost,
     IdempotencyClash,
+    /// A second success that exists only when the scheduler preempted a yielded
+    /// handler. Sequential runs never preempt, so this stays quiet there.
+    OverlapSuccess,
 }
 
 #[derive(Clone, Debug)]
@@ -180,7 +183,12 @@ pub fn evaluate(
     snap: &Snapshot,
     plant: PlantedBug,
     quiesce: bool,
+    overlap: bool,
 ) -> Vec<String> {
+    let plant = match plant {
+        PlantedBug::OverlapSuccess if !overlap => PlantedBug::None,
+        other => other,
+    };
     let mut prev = state.clone();
     let mut view = snap.clone();
     apply_plant(&mut prev, &mut view, plant);
@@ -247,6 +255,23 @@ fn apply_plant(state: &mut OracleState, snap: &mut Snapshot, plant: PlantedBug) 
             snap.events.push(EventView {
                 event_id: "plant-pending".into(),
                 status: "pending".into(),
+            });
+        }
+        PlantedBug::OverlapSuccess => {
+            snap.jobs.push(JobView {
+                id: "plant-overlap".into(),
+                state: "Succeeded".into(),
+                attempts: 1,
+                terminal_cycle: 0,
+                idempotency_key: "plant-overlap".into(),
+                attempt_ids: vec![
+                    "plant-overlap:execution:1".into(),
+                    "plant-overlap:execution:1".into(),
+                ],
+                success_attempt_ids: vec![
+                    "plant-overlap:execution:1".into(),
+                    "plant-overlap:execution:1".into(),
+                ],
             });
         }
         PlantedBug::IdempotencyClash => {
@@ -427,12 +452,18 @@ mod tests {
     fn fired(plant: PlantedBug, quiesce: bool) -> Vec<String> {
         let mut state = OracleState::default();
         let snap = Snapshot::empty(epoch());
-        evaluate(&mut state, &snap, plant, quiesce)
+        evaluate(&mut state, &snap, plant, quiesce, true)
     }
 
     #[test]
     fn planted_bugs_are_off_on_an_empty_snapshot() {
         assert!(fired(PlantedBug::None, true).is_empty());
+        let mut state = OracleState::default();
+        let snap = Snapshot::empty(epoch());
+        assert!(
+            evaluate(&mut state, &snap, PlantedBug::OverlapSuccess, true, false).is_empty(),
+            "overlap plant without a preemption must stay quiet"
+        );
     }
 
     #[test]
@@ -444,6 +475,7 @@ mod tests {
             (PlantedBug::DuplicateLease, "invariant fence-unique"),
             (PlantedBug::OutboxLost, "invariant outbox-"),
             (PlantedBug::IdempotencyClash, "invariant idempotency-key"),
+            (PlantedBug::OverlapSuccess, "invariant double-succeed"),
         ];
         for (plant, needle) in cases {
             let violations = fired(plant, true);
