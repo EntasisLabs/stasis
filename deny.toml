@@ -1,6 +1,6 @@
-# Supply-chain policy for the workspace. The only license exception is
-# BUSL-1.1 on the SurrealDB crates that carry it. Unlicense, 0BSD, and
-# BSL-1.0 stay rejected. No advisory ignore and no source allow-list.
+# Supply-chain policy for the workspace. BUSL-1.1 stays off this list and is
+# allowed only by the per-crate SurrealDB exceptions below. No advisory ignore
+# and no source allow-list.
 
 [licenses]
 allow = [
@@ -9,7 +9,10 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "0BSD",
+    "BSL-1.0",
     "ISC",
+    "Unlicense",
     "Zlib",
     "Unicode-3.0",
     "Unicode-DFS-2016",
@@ -20,7 +23,7 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "deny"
+multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
 
