@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::errors::{Result, StasisError};
-use crate::infrastructure::runtime::task_seam::{self, BlockFail};
+use crate::application::runtime::task_seam::{self, BlockFail};
 use crate::ports::outbound::runtime::workflow_engine::{WorkflowEngine, WorkflowExecutionOutput};
 
 pub struct GraphemeSdkWorkflowEngine {

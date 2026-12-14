@@ -81,7 +81,7 @@ impl JobHandler for SimHandler {
         // With the sim scheduler installed this stays pending until another
         // task is allowed to run. Sequential runs have no scheduler, so the
         // yield is ready on this same poll.
-        stasis::infrastructure::runtime::task_seam::coop_yield().await;
+        stasis::application::runtime::task_seam::coop_yield().await;
         if self.heal.load(Ordering::SeqCst) {
             return Ok(JobExecutionOutcome::Success {
                 output_provenance: None,

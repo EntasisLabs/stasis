@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use stasis::infrastructure::runtime::task_seam::{self, SeamHook};
+use stasis::application::runtime::task_seam::{self, SeamHook};
 use stasis::ports::outbound::runtime::clock::Clock;
 
 use crate::clock::SimClock;

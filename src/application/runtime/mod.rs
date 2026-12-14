@@ -70,6 +70,7 @@ pub mod sequential_pattern_job_handler;
 pub mod sqlite_runtime;
 pub mod stasis_runtime_builder;
 pub mod store_runtime;
+pub mod task_seam;
 #[cfg(feature = "surreal")]
 pub mod surreal_runtime;
 #[cfg(feature = "llm-chat")]

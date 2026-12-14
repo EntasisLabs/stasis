@@ -12,7 +12,7 @@ use stasis::application::runtime::sqlite_runtime::SqliteRuntime;
 use stasis::application::runtime::store_runtime::StoreRuntime;
 use stasis::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use stasis::infrastructure::runtime::noop_runtime_metrics::NoopRuntimeMetrics;
-use stasis::infrastructure::runtime::task_seam;
+use stasis::application::runtime::task_seam;
 use stasis::infrastructure::sqlite::executor_attempt_store::ExecutorJobAttemptStore;
 use stasis::infrastructure::sqlite::executor_inbound_store::ExecutorInboundTriggerStore;
 use stasis::infrastructure::sqlite::executor_job_store::ExecutorJobStore;

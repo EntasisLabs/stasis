@@ -160,9 +160,9 @@ impl LeaseKeeper {
         // and the Durable Object SQLite tests drive `process_once` from a
         // synchronous executor. Those paths still heartbeat once before commit.
         #[cfg(not(target_arch = "wasm32"))]
-        let task = if crate::infrastructure::runtime::task_seam::installed() {
+        let task = if crate::application::runtime::task_seam::installed() {
             let ctx = ctx.clone();
-            let _accepted = crate::infrastructure::runtime::task_seam::spawn_detached(
+            let _accepted = crate::application::runtime::task_seam::spawn_detached(
                 "lease-renew",
                 renew_lease(ctx, stop_rx),
             );
@@ -211,7 +211,7 @@ impl Drop for LeaseKeeper {
 
 async fn renew_lease(ctx: JobContext, mut stop: watch::Receiver<bool>) {
     let interval = Duration::from_secs((ctx.lease_seconds() / 3).max(1) as u64);
-    if crate::infrastructure::runtime::task_seam::installed() {
+    if crate::application::runtime::task_seam::installed() {
         sim_renew(ctx, stop, interval).await;
         return;
     }
@@ -251,7 +251,7 @@ async fn sim_renew(ctx: JobContext, stop: watch::Receiver<bool>, interval: Durat
         if *stop.borrow() || *cancel.borrow() {
             break;
         }
-        crate::infrastructure::runtime::task_seam::sleep(interval).await;
+        crate::application::runtime::task_seam::sleep(interval).await;
         if *stop.borrow() || *cancel.borrow() {
             break;
         }

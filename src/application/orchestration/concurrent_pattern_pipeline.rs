@@ -17,7 +17,7 @@ use crate::application::runtime::concurrent_tool_branch_memory::{
     prepare_concurrent_tool_branch, store_concurrent_tool_branch_memory,
 };
 use crate::domain::errors::{Result, StasisError};
-use crate::infrastructure::runtime::task_seam;
+use crate::application::runtime::task_seam;
 use crate::ports::outbound::memory::identity_memory_store::IdentityMemoryStore;
 use crate::ports::outbound::memory::memory_context_reader::MemoryContextReader;
 use crate::ports::outbound::memory::memory_context_writer::MemoryContextWriter;

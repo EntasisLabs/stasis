@@ -198,7 +198,7 @@ impl AiChatClient for ScriptedChat {
     ) -> Result<ChatResponse> {
         // Suspension point for the sim scheduler. With no hook this is ready
         // on the same poll, so a production caller does not observe a yield.
-        crate::infrastructure::runtime::task_seam::coop_yield().await;
+        crate::application::runtime::task_seam::coop_yield().await;
         let job = Self::job_tag(&request_texts(&request));
         let call = {
             let mut calls = self.calls.lock().expect("scripted chat calls");

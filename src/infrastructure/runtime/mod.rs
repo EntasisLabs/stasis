@@ -94,7 +94,6 @@ pub mod surreal_thread_store;
 #[cfg(feature = "surreal")]
 pub mod surreal_workflow_definition_store;
 pub mod system_clock;
-pub mod task_seam;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tcp_socket_transport_publisher;
 pub mod tokio_channel_event_publisher;
