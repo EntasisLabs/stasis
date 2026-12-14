@@ -1,11 +1,13 @@
+use std::collections::BTreeSet;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use crate::application::runtime::job_continuation::ContinuationBuilder;
@@ -143,6 +145,10 @@ pub struct JobContext {
     job: Job,
     services: JobContextServices,
     app_services: Arc<super::service_map::ServiceMap>,
+    /// Step names resolved in this handler invocation. A second use is a fatal error.
+    ///
+    /// `Mutex` rather than `RefCell` so `&JobContext` stays `Sync` and wait futures stay `Send`.
+    seen_steps: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl JobContext {
@@ -179,6 +185,7 @@ impl JobContext {
             job: job.clone(),
             app_services: services.app_services.clone(),
             services,
+            seen_steps: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -370,6 +377,118 @@ impl JobContext {
             .and_then(|record| record.parent_output_json))
     }
 
+    /// Stable provider idempotency key for `name` at the job's current step generation.
+    ///
+    /// The key does not change when the handler re-enters after a wait, a retry, or a
+    /// crash that lost the result commit. [`replay_dead_letter`](crate::application::runtime::store_runtime::StoreRuntime::replay_dead_letter_resetting_steps)
+    /// with a step reset bumps the generation, and the key changes with it.
+    pub async fn step_key(&self, name: &str) -> JobResult<String> {
+        validate_step_name(name)?;
+        let generation = self.services.job_store.step_generation(&self.job_id).await?;
+        Ok(crate::domain::runtime::step::step_provider_key(
+            &self.job_id,
+            generation,
+            name,
+        ))
+    }
+
+    /// Run `body` once for `name`. A later entry of this job returns the stored result
+    /// and does not call `body`.
+    ///
+    /// The result is committed on its own, before this future resolves. It is not
+    /// written in the same transaction as the job's later success, retry, or wait.
+    /// If the process dies after `body` returns and before that commit, the next
+    /// entry runs `body` again. Pass [`StepKey::key`](StepKey::key) to the provider
+    /// so that retry is the same charge.
+    ///
+    /// A second call with the same name in one handler invocation is a fatal error.
+    /// Names are the identity: reordering steps does not invalidate stored results,
+    /// and a completed step is not re-run when its closure changes.
+    ///
+    /// A failure from `body` is not stored. The job's retry policy applies. There is
+    /// no per-step retry policy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn step<'a, T, F, Fut>(&'a self, name: &'a str, body: F) -> StepFuture<'a, T>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce(StepKey) -> Fut + Send + 'a,
+        Fut: Future<Output = JobResult<T>> + Send + 'a,
+    {
+        Box::pin(self.run_step(name, body))
+    }
+
+    /// Run `body` once for `name`. See the native [`JobContext::step`] docs.
+    ///
+    /// On `wasm32` the returned future is not `Send`, matching the store traits.
+    #[cfg(target_arch = "wasm32")]
+    pub fn step<'a, T, F, Fut>(&'a self, name: &'a str, body: F) -> StepFuture<'a, T>
+    where
+        T: Serialize + DeserializeOwned + 'static,
+        F: FnOnce(StepKey) -> Fut + 'a,
+        Fut: Future<Output = JobResult<T>> + 'a,
+    {
+        Box::pin(self.run_step(name, body))
+    }
+
+    async fn run_step<T, F, Fut>(&self, name: &str, body: F) -> JobResult<T>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(StepKey) -> Fut,
+        Fut: Future<Output = JobResult<T>>,
+    {
+        validate_step_name(name)?;
+        {
+            let mut seen = self.seen_steps.lock().map_err(|_| {
+                JobConsumeError::Fatal("step name set lock poisoned".into())
+            })?;
+            if !seen.insert(name.to_string()) {
+                return Err(JobConsumeError::Fatal(format!(
+                    "step `{name}` was already used in this attempt"
+                )));
+            }
+        }
+        let grant = self.execution_grant.as_ref().ok_or_else(|| {
+            StasisError::PortFailure("native execution grant missing".into())
+        })?;
+        if let Some(stored) = self.services.job_store.read_step(grant, name).await? {
+            return decode_step(&stored.result_json);
+        }
+        let generation = self
+            .services
+            .job_store
+            .step_generation(&self.job_id)
+            .await?;
+        let key = StepKey {
+            name: name.to_string(),
+            key: crate::domain::runtime::step::step_provider_key(&self.job_id, generation, name),
+        };
+        let value = body(key).await?;
+        if let Some(loss) = self
+            .app_services
+            .get::<crate::domain::runtime::step::LoseStepCommit>()
+            && loss.take()
+        {
+            return Err(JobConsumeError::retry(
+                "step result commit lost before it became durable",
+            ));
+        }
+        let result_json = serde_json::to_string(&value).map_err(|err| {
+            JobConsumeError::Fatal(format!("serialize step `{name}`: {err}"))
+        })?;
+        if result_json.len() > crate::domain::runtime::step::MAX_STEP_RESULT_BYTES {
+            return Err(JobConsumeError::Fatal(format!(
+                "step `{name}` result exceeds {} bytes",
+                crate::domain::runtime::step::MAX_STEP_RESULT_BYTES
+            )));
+        }
+        let stored = self
+            .services
+            .job_store
+            .commit_step(grant, name, result_json)
+            .await?;
+        decode_step(&stored.result_json)
+    }
+
     pub fn wait_for<E: StasisEvent>(&self) -> WaitRequest<'_, E> {
         WaitRequest {
             ctx: self,
@@ -457,6 +576,44 @@ impl<'a, E: StasisEvent> WaitRequest<'a, E> {
 type WaitFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 type WaitFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Native step futures are `Send`. On `wasm32` they are not, matching store traits.
+#[cfg(not(target_arch = "wasm32"))]
+pub type StepFuture<'a, T> = Pin<Box<dyn Future<Output = JobResult<T>> + Send + 'a>>;
+/// Step futures on `wasm32` are not `Send`.
+#[cfg(target_arch = "wasm32")]
+pub type StepFuture<'a, T> = Pin<Box<dyn Future<Output = JobResult<T>> + 'a>>;
+
+/// The name and provider idempotency key for the step that is about to run.
+///
+/// Passed into the closure only when the step actually executes. A replay does
+/// not construct one and does not call the closure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepKey {
+    name: String,
+    key: String,
+}
+
+impl StepKey {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Hand this to Stripe or any provider that dedupes on an idempotency key.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+fn validate_step_name(name: &str) -> JobResult<()> {
+    crate::domain::runtime::step::validate_step_name(name)
+        .map_err(JobConsumeError::Fatal)
+}
+
+fn decode_step<T: DeserializeOwned>(payload: &str) -> JobResult<T> {
+    serde_json::from_str(payload)
+        .map_err(|err| JobConsumeError::Fatal(format!("decode stored step result: {err}")))
+}
 
 impl<'a, E: StasisEvent> IntoFuture for WaitRequest<'a, E> {
     type Output = JobResult<E>;

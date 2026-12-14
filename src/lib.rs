@@ -82,7 +82,10 @@ pub mod runtime_prelude {
     };
     pub use crate::application::runtime::inbound_trigger::decode_inbound_json;
     pub use crate::application::runtime::ingress::Settlement;
-    pub use crate::application::runtime::job_context::{JobConsumeError, JobContext, JobResult};
+    pub use crate::application::runtime::job_context::{
+        JobConsumeError, JobContext, JobResult, StepKey,
+    };
+    pub use crate::domain::runtime::step::LoseStepCommit;
     pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
     pub use crate::application::runtime::job_continuation::{
         ContinuationBuilder, ContinuationReceipt,

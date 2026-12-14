@@ -865,13 +865,15 @@ impl JobStore for SurrealJobStore {
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {
-        let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE state IN ['succeeded','failed','dead_letter','canceled'] RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
+        self.ensure_step_tables().await?;
+        let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE state IN ['succeeded','failed','dead_letter','canceled'] RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
             .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("id",id.to_string()))
             .await.map_err(|e|Self::port_err("atomic delete",e))?;
         Ok(Self::decision(response)? == CommitResult::Committed)
     }
 
     async fn prune_terminal_before(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+        self.ensure_step_tables().await?;
         let mut response = self
             .db
             .query("SELECT * FROM type::table($table)")
@@ -892,7 +894,7 @@ impl JobStore for SurrealJobStore {
             );
             let old_enough = job.finished_at.map(|t| t <= cutoff).unwrap_or(false);
             if terminal && old_enough {
-                let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE version = $version AND execution_epoch = $epoch AND (incarnation ?? 0) = $incarnation AND state IN ['succeeded','failed','dead_letter','canceled'] AND finished_at <= $cutoff RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
+                let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE version = $version AND execution_epoch = $epoch AND (incarnation ?? 0) = $incarnation AND state IN ['succeeded','failed','dead_letter','canceled'] AND finished_at <= $cutoff RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
                     .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("id",row.job_id)).bind(("version",job.version)).bind(("epoch",job.execution_epoch)).bind(("incarnation",job.incarnation)).bind(("cutoff",cutoff))
                     .await.map_err(|e|Self::port_err("atomic retention prune",e))?;
                 if Self::decision(response)? != CommitResult::Committed {
@@ -925,6 +927,176 @@ impl JobStore for SurrealJobStore {
         job: Job,
     ) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> {
         SurrealJobStore::admit_inbound_job(self, receipt, job).await
+    }
+
+    async fn step_generation(&self, job_id: &str) -> Result<u64> {
+        self.ensure_step_tables().await?;
+        let mut response = self
+            .db
+            .query("SELECT generation FROM ONLY type::record('job_step_scope', $id)")
+            .bind(("id", job_id.to_string()))
+            .await
+            .map_err(|err| Self::port_err("step generation", err))?;
+        let generation = response
+            .take::<Option<StepScopeRow>>(0)
+            .map_err(|err| Self::port_err("step generation", err))?;
+        Ok(generation.map(|row| row.generation).unwrap_or(0))
+    }
+
+    async fn read_step(
+        &self,
+        grant: &ExecutionGrant,
+        name: &str,
+    ) -> Result<Option<crate::domain::runtime::step::StepRecord>> {
+        self.ensure_step_tables().await?;
+        let generation = self.step_generation(&grant.job_id).await?;
+        let step_id =
+            crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
+        let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); IF $job = NONE OR $job.lease_owner != $owner OR $job.execution_epoch != $epoch OR $job.version != $version OR $job.state NOT IN ['leased','running'] OR $job.lease_expires_at <= time::now() { THROW 'stale execution step'; }; SELECT * FROM job_step WHERE step_id = $step_id; COMMIT TRANSACTION;")
+            .bind(("table", self.table.clone()))
+            .bind(("id", grant.job_id.clone()))
+            .bind(("owner", grant.owner.clone()))
+            .bind(("epoch", grant.epoch))
+            .bind(("version", grant.version))
+            .bind(("step_id", step_id))
+            .await
+            .map_err(|err| Self::port_err("read step", err))?;
+        take_step(response)
+    }
+
+    async fn commit_step(
+        &self,
+        grant: &ExecutionGrant,
+        name: &str,
+        result_json: String,
+    ) -> Result<crate::domain::runtime::step::StepRecord> {
+        if result_json.len() > crate::domain::runtime::step::MAX_STEP_RESULT_BYTES {
+            return Err(Self::port_err("commit step", "step result exceeds 256 KiB"));
+        }
+        self.ensure_step_tables().await?;
+        let generation = self.step_generation(&grant.job_id).await?;
+        let step_id =
+            crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
+        let now = self.clock.now();
+        let attempt = self
+            .get(&grant.job_id)
+            .await?
+            .map(|job| job.attempts.saturating_add(1))
+            .unwrap_or(0);
+        let data = StepRow::from(crate::domain::runtime::step::StepRecord {
+            job_id: grant.job_id.clone(),
+            generation,
+            name: name.to_string(),
+            result_json,
+            idempotency_key: crate::domain::runtime::step::step_provider_key(
+                &grant.job_id,
+                generation,
+                name,
+            ),
+            completed_at: now,
+            attempt,
+            execution_epoch: grant.epoch,
+        });
+        let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); IF $job = NONE OR $job.lease_owner != $owner OR $job.execution_epoch != $epoch OR $job.version != $version OR $job.state NOT IN ['leased','running'] OR $job.lease_expires_at <= time::now() { THROW 'stale execution step'; }; LET $scope = SELECT * FROM ONLY type::record('job_step_scope', $id); LET $generation = $scope.generation ?? 0; IF $generation != $expected { THROW 'stale step generation'; }; LET $existing = (SELECT * FROM job_step WHERE step_id = $step_id)[0]; IF $existing = NONE { CREATE job_step CONTENT $data; }; SELECT * FROM job_step WHERE step_id = $step_id; COMMIT TRANSACTION;")
+            .bind(("table", self.table.clone()))
+            .bind(("id", grant.job_id.clone()))
+            .bind(("owner", grant.owner.clone()))
+            .bind(("epoch", grant.epoch))
+            .bind(("version", grant.version))
+            .bind(("expected", generation))
+            .bind(("step_id", step_id))
+            .bind(("data", data))
+            .await
+            .map_err(|err| Self::port_err("commit step", err))?;
+        take_step(response)?.ok_or_else(|| Self::port_err("commit step", "missing step row"))
+    }
+
+    async fn list_steps(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<crate::domain::runtime::step::StepRecord>> {
+        self.ensure_step_tables().await?;
+        let mut response = self
+            .db
+            .query("SELECT * FROM job_step WHERE job_id = $id")
+            .bind(("id", job_id.to_string()))
+            .await
+            .map_err(|err| Self::port_err("list steps", err))?;
+        let rows: Vec<StepRow> = response
+            .take(0)
+            .map_err(|err| Self::port_err("list steps", err))?;
+        let mut steps: Vec<_> = rows
+            .into_iter()
+            .map(crate::domain::runtime::step::StepRecord::from)
+            .collect();
+        steps.sort_by(|left, right| {
+            (&left.generation, left.name.as_str()).cmp(&(&right.generation, right.name.as_str()))
+        });
+        Ok(steps)
+    }
+
+    async fn delete_steps(&self, job_id: &str) -> Result<()> {
+        self.ensure_step_tables().await?;
+        self.db
+            .query("DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id);")
+            .bind(("id", job_id.to_string()))
+            .await
+            .map_err(|err| Self::port_err("delete steps", err))?
+            .check()
+            .map_err(|err| Self::port_err("delete steps", err))?;
+        Ok(())
+    }
+
+    async fn replay_dead_letter(
+        &self,
+        job_id: &str,
+        now: DateTime<Utc>,
+        reset_steps: bool,
+    ) -> Result<bool> {
+        self.ensure_step_tables().await?;
+        let Some(current) = self.get(job_id).await? else {
+            return Ok(false);
+        };
+        if current.state != JobState::DeadLetter {
+            return Ok(false);
+        }
+        if current.terminal_cycle == 0 {
+            return Err(Self::port_err(
+                "replay",
+                "legacy terminal cycle requires reconciliation",
+            ));
+        }
+        let expected_version = current.version;
+        let mut job = current;
+        job.state = JobState::Enqueued;
+        job.attempts = 0;
+        job.last_error = None;
+        job.scheduled_at = now;
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        job.finished_at = None;
+        job.terminal_cycle = job
+            .terminal_cycle
+            .checked_add(1)
+            .ok_or_else(|| Self::port_err("replay", "terminal cycle exhausted"))?;
+        job.version = job
+            .version
+            .checked_add(1)
+            .ok_or_else(|| Self::port_err("replay", "version exhausted"))?;
+        let record: JobRecord = job.into();
+        let response = self.db.query("BEGIN TRANSACTION; LET $current = SELECT * FROM ONLY type::record($table, $id); IF $current = NONE OR $current.state != 'dead_letter' OR ($current.version ?? 0) != $version OR ($current.terminal_cycle ?? 0) = 0 { RETURN 'stale'; }; UPDATE type::record($table, $id) CONTENT $data; IF $reset { DELETE type::table('job_step') WHERE job_id = $id; LET $scope = SELECT * FROM ONLY type::record('job_step_scope', $id); UPSERT type::record('job_step_scope', $id) SET generation = ($scope.generation ?? 0) + 1; }; RETURN 'committed'; COMMIT TRANSACTION;")
+            .bind(("table", self.table.clone()))
+            .bind(("id", job_id.to_string()))
+            .bind(("version", expected_version))
+            .bind(("data", record))
+            .bind(("reset", reset_steps))
+            .await
+            .map_err(|err| Self::port_err("replay", err))?;
+        if Self::decision(response)? != CommitResult::Committed {
+            return Err(Self::port_err("replay", "stale dead-letter snapshot"));
+        }
+        Ok(true)
     }
 }
 }
@@ -993,6 +1165,77 @@ impl ReceiptRecord {
         Ok(receipt)
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
+struct StepScopeRow {
+    generation: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
+struct StepRow {
+    step_id: String,
+    job_id: String,
+    generation: u64,
+    name: String,
+    result_json: String,
+    idempotency_key: String,
+    completed_at: DateTime<Utc>,
+    attempt: u32,
+    execution_epoch: u64,
+}
+
+impl From<crate::domain::runtime::step::StepRecord> for StepRow {
+    fn from(value: crate::domain::runtime::step::StepRecord) -> Self {
+        let step_id = crate::domain::runtime::step::step_storage_id(
+            &value.job_id,
+            value.generation,
+            &value.name,
+        );
+        Self {
+            step_id,
+            job_id: value.job_id,
+            generation: value.generation,
+            name: value.name,
+            result_json: value.result_json,
+            idempotency_key: value.idempotency_key,
+            completed_at: value.completed_at,
+            attempt: value.attempt,
+            execution_epoch: value.execution_epoch,
+        }
+    }
+}
+
+impl From<StepRow> for crate::domain::runtime::step::StepRecord {
+    fn from(value: StepRow) -> Self {
+        Self {
+            job_id: value.job_id,
+            generation: value.generation,
+            name: value.name,
+            result_json: value.result_json,
+            idempotency_key: value.idempotency_key,
+            completed_at: value.completed_at,
+            attempt: value.attempt,
+            execution_epoch: value.execution_epoch,
+        }
+    }
+}
+
+fn take_step(
+    response: surrealdb::IndexedResults,
+) -> Result<Option<crate::domain::runtime::step::StepRecord>> {
+    let mut response = response
+        .check()
+        .map_err(|err| SurrealJobStore::port_err("step", err))?;
+    for index in (0..response.num_statements()).rev() {
+        if let Ok(rows) = response.take::<Vec<StepRow>>(index) {
+            return Ok(rows
+                .into_iter()
+                .next()
+                .map(crate::domain::runtime::step::StepRecord::from));
+        }
+    }
+    Ok(None)
+}
 #[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
 struct CleanupDbRecord {
     owner: String,
@@ -1019,6 +1262,16 @@ impl CleanupDbRecord {
     }
 }
 impl SurrealJobStore {
+    async fn ensure_step_tables(&self) -> Result<()> {
+        self.db
+            .query("DEFINE TABLE IF NOT EXISTS job_step SCHEMALESS; DEFINE TABLE IF NOT EXISTS job_step_scope SCHEMALESS;")
+            .await
+            .map_err(|err| Self::port_err("step schema", err))?
+            .check()
+            .map_err(|err| Self::port_err("step schema", err))?;
+        Ok(())
+    }
+
     pub async fn initialize_execution_schema(&self) -> Result<()> {
         let names = [
             self.table.clone(),

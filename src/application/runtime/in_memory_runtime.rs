@@ -151,6 +151,12 @@ pub(crate) struct NativeState {
     #[serde(with = "crate::infrastructure::sqlite::atomic_state::map_entries")]
     pub(crate) cleanup: HashMap<(String, u64), CleanupRecord>,
     pub(crate) cancellations: HashMap<String, ExecutionReceipt>,
+    /// Completed steps, keyed by [`crate::domain::runtime::step::step_storage_id`].
+    #[serde(default)]
+    pub(crate) steps: HashMap<String, crate::domain::runtime::step::StepRecord>,
+    /// Step-key generation. Absent means 0. Reset increments it; success drops it.
+    #[serde(default)]
+    pub(crate) step_generations: HashMap<String, u64>,
 }
 #[derive(Clone)]
 pub struct InMemoryJobStore {
@@ -302,6 +308,40 @@ impl InMemoryJobStore {
             .read()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
         Ok(state.cleanup.get(&(job_id.into(), epoch)).cloned())
+    }
+}
+
+fn drop_steps(state: &mut NativeState, job_id: &str) {
+    state.steps.retain(|_, step| step.job_id != job_id);
+    state.step_generations.remove(job_id);
+}
+
+fn bump_step_generation(state: &mut NativeState, job_id: &str) -> Result<()> {
+    state.steps.retain(|_, step| step.job_id != job_id);
+    let next = state
+        .step_generations
+        .get(job_id)
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| StasisError::PortFailure("step generation exhausted".into()))?;
+    state.step_generations.insert(job_id.to_string(), next);
+    Ok(())
+}
+
+fn require_step_grant(
+    state: &NativeState,
+    grant: &crate::domain::runtime::execution::ExecutionGrant,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if state
+        .jobs
+        .get(&grant.job_id)
+        .is_some_and(|job| grant.permits(job, now))
+    {
+        Ok(())
+    } else {
+        Err(StasisError::PortFailure("stale execution step".into()))
     }
 }
 
@@ -1180,6 +1220,155 @@ impl JobStore for InMemoryJobStore {
         Ok(jobs)
     }
 
+    async fn step_generation(&self, job_id: &str) -> Result<u64> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        Ok(state.step_generations.get(job_id).copied().unwrap_or(0))
+    }
+
+    async fn read_step(
+        &self,
+        grant: &ExecutionGrant,
+        name: &str,
+    ) -> Result<Option<crate::domain::runtime::step::StepRecord>> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        require_step_grant(&state, grant, self.clock.now())?;
+        let generation = state.step_generations.get(&grant.job_id).copied().unwrap_or(0);
+        let id = crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
+        Ok(state.steps.get(&id).cloned())
+    }
+
+    async fn commit_step(
+        &self,
+        grant: &ExecutionGrant,
+        name: &str,
+        result_json: String,
+    ) -> Result<crate::domain::runtime::step::StepRecord> {
+        if result_json.len() > crate::domain::runtime::step::MAX_STEP_RESULT_BYTES {
+            return Err(StasisError::PortFailure(
+                "step result exceeds 256 KiB".into(),
+            ));
+        }
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        let now = self.clock.now();
+        require_step_grant(&state, grant, now)?;
+        let generation = state
+            .step_generations
+            .get(&grant.job_id)
+            .copied()
+            .unwrap_or(0);
+        let id = crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
+        if let Some(existing) = state.steps.get(&id) {
+            return Ok(existing.clone());
+        }
+        let record = crate::domain::runtime::step::StepRecord {
+            job_id: grant.job_id.clone(),
+            generation,
+            name: name.to_string(),
+            idempotency_key: crate::domain::runtime::step::step_provider_key(
+                &grant.job_id,
+                generation,
+                name,
+            ),
+            result_json,
+            completed_at: now,
+            attempt: state
+                .jobs
+                .get(&grant.job_id)
+                .map(|job| job.attempts.saturating_add(1))
+                .unwrap_or(0),
+            execution_epoch: grant.epoch,
+        };
+        state.steps.insert(id, record.clone());
+        Ok(record)
+    }
+
+    async fn list_steps(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<crate::domain::runtime::step::StepRecord>> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        let mut steps: Vec<_> = state
+            .steps
+            .values()
+            .filter(|step| step.job_id == job_id)
+            .cloned()
+            .collect();
+        steps.sort_by(|left, right| {
+            (&left.generation, left.name.as_str()).cmp(&(&right.generation, right.name.as_str()))
+        });
+        Ok(steps)
+    }
+
+    async fn delete_steps(&self, job_id: &str) -> Result<()> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        drop_steps(&mut state, job_id);
+        Ok(())
+    }
+
+    async fn replay_dead_letter(
+        &self,
+        job_id: &str,
+        now: DateTime<Utc>,
+        reset_steps: bool,
+    ) -> Result<bool> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        let Some(current) = state.jobs.get(job_id).cloned() else {
+            return Ok(false);
+        };
+        if current.state != JobState::DeadLetter {
+            return Ok(false);
+        }
+        if current.terminal_cycle == 0 {
+            return Err(StasisError::PortFailure(
+                "legacy terminal cycle requires reconciliation".into(),
+            ));
+        }
+        let mut job = current.clone();
+        job.state = JobState::Enqueued;
+        job.attempts = 0;
+        job.last_error = None;
+        job.scheduled_at = now;
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        job.finished_at = None;
+        job.terminal_cycle = current
+            .terminal_cycle
+            .checked_add(1)
+            .ok_or_else(|| StasisError::PortFailure("terminal cycle exhausted".into()))?;
+        job.wakeup_pending = current.wakeup_pending;
+        if current.wakeup_pending {
+            job.scheduled_at = current.scheduled_at;
+        }
+        job.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StasisError::PortFailure("version exhausted".into()))?;
+        state.jobs.insert(job.id.clone(), job);
+        if reset_steps {
+            bump_step_generation(&mut state, job_id)?;
+        }
+        Ok(true)
+    }
+
     async fn delete(&self, id: &str) -> Result<bool> {
         let mut state = self
             .state
@@ -1192,6 +1381,7 @@ impl JobStore for InMemoryJobStore {
         if removed {
             state.jobs.remove(id);
             state.staged.retain(|(parent, _, _), _| parent != id);
+            drop_steps(&mut state, id);
         }
         Ok(removed)
     }
@@ -1221,6 +1411,10 @@ impl JobStore for InMemoryJobStore {
             .cloned()
             .collect::<std::collections::HashSet<_>>();
         native.staged.retain(|(id, _, _), _| live.contains(id));
+        native.steps.retain(|_, step| live.contains(&step.job_id));
+        native
+            .step_generations
+            .retain(|id, _| live.contains(id));
         Ok(removed)
     }
 

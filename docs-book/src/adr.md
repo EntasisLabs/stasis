@@ -15,6 +15,7 @@
   - docs/adr/ADR-0011-typed-job-framework.md
   - docs/adr/ADR-0012-inbound-job-triggers.md
   - docs/adr/ADR-0013-receive-endpoints.md
+  - docs/adr/ADR-0014-durable-steps.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -44,6 +45,7 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
+| ADR-0014 | Durable Steps | Accepted | 2026-12-14 |
 
 ## Decision Dependency Diagram
 
@@ -75,7 +77,20 @@ flowchart TD
   A7 --> A12
   A11 --> A12
   A12 --> A13[ADR-0013 Receive Endpoints]
+  A11 --> A14[ADR-0014 Durable Steps]
+  A1 --> A14
 ```
+
+## ADR-0014 Durable Steps
+
+- Status: Accepted
+- Context: `wait_for` re-runs the handler from the top. An enqueue idempotency key dedupes intake and does not protect a charge before the wait.
+- Decision: `ctx.step` stores the first successful result by job id, generation, and name. The result is its own commit. `step.key()` is the provider idempotency key for the crash before that commit. Dead-letter replay keeps the rows unless reset is requested.
+- Consequences:
+  - Positive: a step survives a wait, a retry, and a restart.
+  - Tradeoff: memoization is by name, not by command order. This is not Temporal's history replay.
+- Full ADR: [ADR-0014](../../docs/adr/ADR-0014-durable-steps.md)
+- Guide: [Execution model](./execution-model.md)
 
 ## ADR-0012 Inbound Job Triggers
 

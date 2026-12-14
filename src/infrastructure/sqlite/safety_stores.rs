@@ -113,6 +113,12 @@ async fn observe_cleanup(
     ) -> Result<crate::domain::runtime::execution::CommitResult> { self.state.run(Scope::Cleanup { job_id: grant.job_id.clone(), epoch: grant.epoch }, |v| ready(JobStore::observe_cleanup(&v.jobs, grant, observation))) }
 async fn wake_incarnation(&self, job_id: &str, incarnation: u64) -> Result<()> { self.state.run(Scope::Job(job_id.to_string()), |v| ready(JobStore::wake_incarnation(&v.jobs, job_id, incarnation))) }
 async fn wake_execution(&self, job_id: &str) -> Result<()> { self.state.run(Scope::Job(job_id.to_string()), |v| ready(JobStore::wake_execution(&v.jobs, job_id))) }
+async fn step_generation(&self, job_id: &str) -> Result<u64> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::step_generation(&v.jobs, job_id))) }
+async fn read_step(&self, grant: &crate::domain::runtime::execution::ExecutionGrant, name: &str) -> Result<Option<crate::domain::runtime::step::StepRecord>> { self.state.run(Scope::Step(grant.job_id.clone()), |v| ready(JobStore::read_step(&v.jobs, grant, name))) }
+async fn commit_step(&self, grant: &crate::domain::runtime::execution::ExecutionGrant, name: &str, result_json: String) -> Result<crate::domain::runtime::step::StepRecord> { self.state.run(Scope::Step(grant.job_id.clone()), |v| ready(JobStore::commit_step(&v.jobs, grant, name, result_json))) }
+async fn list_steps(&self, job_id: &str) -> Result<Vec<crate::domain::runtime::step::StepRecord>> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::list_steps(&v.jobs, job_id))) }
+async fn delete_steps(&self, job_id: &str) -> Result<()> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::delete_steps(&v.jobs, job_id))) }
+async fn replay_dead_letter(&self, job_id: &str, now: DateTime<Utc>, reset_steps: bool) -> Result<bool> { self.state.run(Scope::Replay(job_id.to_string()), |v| ready(JobStore::replay_dead_letter(&v.jobs, job_id, now, reset_steps))) }
 async fn save(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::save(&v.jobs, job))) }
 async fn get(&self, id: &str) -> Result<Option<Job>> { self.state.run(Scope::Job(id.to_string()), |v| ready(JobStore::get(&v.jobs, id))) }
 async fn lease_due(
@@ -233,6 +239,12 @@ async fn observe_cleanup(
     ) -> Result<crate::domain::runtime::execution::CommitResult> { self.state.run(Scope::Cleanup { job_id: grant.job_id.clone(), epoch: grant.epoch }, |v| ready(JobStore::observe_cleanup(&v.jobs, grant, observation))) }
 async fn wake_incarnation(&self, job_id: &str, incarnation: u64) -> Result<()> { self.state.run(Scope::Job(job_id.to_string()), |v| ready(JobStore::wake_incarnation(&v.jobs, job_id, incarnation))) }
 async fn wake_execution(&self, job_id: &str) -> Result<()> { self.state.run(Scope::Job(job_id.to_string()), |v| ready(JobStore::wake_execution(&v.jobs, job_id))) }
+async fn step_generation(&self, job_id: &str) -> Result<u64> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::step_generation(&v.jobs, job_id))) }
+async fn read_step(&self, grant: &crate::domain::runtime::execution::ExecutionGrant, name: &str) -> Result<Option<crate::domain::runtime::step::StepRecord>> { self.state.run(Scope::Step(grant.job_id.clone()), |v| ready(JobStore::read_step(&v.jobs, grant, name))) }
+async fn commit_step(&self, grant: &crate::domain::runtime::execution::ExecutionGrant, name: &str, result_json: String) -> Result<crate::domain::runtime::step::StepRecord> { self.state.run(Scope::Step(grant.job_id.clone()), |v| ready(JobStore::commit_step(&v.jobs, grant, name, result_json))) }
+async fn list_steps(&self, job_id: &str) -> Result<Vec<crate::domain::runtime::step::StepRecord>> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::list_steps(&v.jobs, job_id))) }
+async fn delete_steps(&self, job_id: &str) -> Result<()> { self.state.run(Scope::Step(job_id.to_string()), |v| ready(JobStore::delete_steps(&v.jobs, job_id))) }
+async fn replay_dead_letter(&self, job_id: &str, now: DateTime<Utc>, reset_steps: bool) -> Result<bool> { self.state.run(Scope::Replay(job_id.to_string()), |v| ready(JobStore::replay_dead_letter(&v.jobs, job_id, now, reset_steps))) }
 async fn save(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::save(&v.jobs, job))) }
 async fn get(&self, id: &str) -> Result<Option<Job>> { self.state.run(Scope::Job(id.to_string()), |v| ready(JobStore::get(&v.jobs, id))) }
 async fn lease_due(

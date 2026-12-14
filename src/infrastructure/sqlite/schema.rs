@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (2, MIGRATION_V2),
     (3, MIGRATION_V3),
     (4, MIGRATION_V4),
+    (5, MIGRATION_V5),
 ];
 
 /// One row payload, not the whole runtime. Durable Object SQLite rejects larger rows.
@@ -584,4 +585,22 @@ CREATE INDEX IF NOT EXISTS idx_tag_node ON semantic_tag_index (tenant_id, node_i
 CREATE INDEX IF NOT EXISTS idx_cal_session ON calibration (session_id);
 CREATE INDEX IF NOT EXISTS idx_cal_tenant_session ON calibration (tenant_id, session_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoint_scope ON sync_checkpoint (tenant_id, session_id, connector_id);
+"#;
+
+/// Memoized handler steps. A row is one successful `JobContext::step` result.
+/// `runtime_step_scope.generation` is the suffix of the provider idempotency key.
+pub const MIGRATION_V5: &str = r#"
+CREATE TABLE runtime_step (
+    step_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX idx_runtime_step_job ON runtime_step (job_id);
+
+CREATE TABLE runtime_step_scope (
+    job_id TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL
+);
 "#;
