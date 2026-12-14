@@ -63,14 +63,20 @@ WorkflowExecutionOutput { run_id: "grapheme:<artifact_id>" }
 
 ## Runtime Builder Wiring
 
-Grapheme handlers are registered by `StasisRuntimeBuilder` when `include_grapheme_handlers` is `true` (the default).
+Grapheme handlers are registered when `include_grapheme_handlers` is true. The `ai` feature sets that flag on `StasisRuntimeBuilder::new`. Otherwise call `.with_ai()`. A default build leaves it off. The handler types below need the `grapheme-host` feature (`full` includes it).
 
 ```rust
-let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
-    // Grapheme handlers are on by default. Suppress with:
-    // .without_grapheme_handlers()
-    .build()
-    .await?;
+use stasis::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
+        .build()
+        .await?;
+    let _ = runtime;
+    Ok(())
+}
 ```
 
 All four handlers share one `GraphemeSdkWorkflowEngine` instance created at build time:
@@ -223,17 +229,31 @@ Quote characters in the message are replaced with single quotes. Newlines and ca
 **Example job submission:**
 
 ```rust
-use stasis::application::orchestration::stasis_workflow_job_builder::StasisWorkflowJobBuilder;
+use stasis::prelude::*;
 
-let job = StasisWorkflowJobBuilder::new("job-echo-1")
-    .with_job_type("workflow.grapheme.echo")
-    .with_payload_ref(serde_json::to_string(&serde_json::json!({
-        "message": "hello from grapheme"
-    }))?)
-    .with_scheduled_at(Utc::now())
-    .build();
+fn echo_job() -> NewJob {
+    let now = chrono::Utc::now();
+    NewJob {
+        id: "job-echo-1".into(),
+        queue: "default".into(),
+        job_type: "workflow.grapheme.echo".into(),
+        payload_ref: serde_json::json!({ "message": "hello from grapheme" }).to_string(),
+        priority: 100,
+        max_attempts: 1,
+        idempotency_key: "idem-job-echo-1".into(),
+        correlation_id: "job-echo-1".into(),
+        causation_id: "stasis-client".into(),
+        trace_id: "trace-job-echo-1".into(),
+        input_provenance: None,
+        placement: PlacementConstraints::default(),
+        scheduled_at: now,
+        backoff_policy: BackoffPolicy::default(),
+    }
+}
 
-runtime.enqueue(job).await?;
+fn main() {
+    let _ = echo_job();
+}
 ```
 
 ---
@@ -251,11 +271,31 @@ Validates that the Grapheme engine is operational by executing an inline echo sc
 **Example job submission:**
 
 ```rust
-let job = StasisWorkflowJobBuilder::new("job-healthcheck-1")
-    .with_job_type("workflow.grapheme.healthcheck")
-    .with_payload_ref("deployment check".to_string())
-    .with_scheduled_at(Utc::now())
-    .build();
+use stasis::prelude::*;
+
+fn healthcheck_job() -> NewJob {
+    let now = chrono::Utc::now();
+    NewJob {
+        id: "job-healthcheck-1".into(),
+        queue: "default".into(),
+        job_type: "workflow.grapheme.healthcheck".into(),
+        payload_ref: "deployment check".into(),
+        priority: 100,
+        max_attempts: 1,
+        idempotency_key: "idem-job-healthcheck-1".into(),
+        correlation_id: "job-healthcheck-1".into(),
+        causation_id: "stasis-client".into(),
+        trace_id: "trace-job-healthcheck-1".into(),
+        input_provenance: None,
+        placement: PlacementConstraints::default(),
+        scheduled_at: now,
+        backoff_policy: BackoffPolicy::default(),
+    }
+}
+
+fn main() {
+    let _ = healthcheck_job();
+}
 ```
 
 ---
@@ -296,15 +336,36 @@ Runs a text transformation pipeline (`summarize` or `extract_keywords`) over inp
 **Example job submission:**
 
 ```rust
-let job = StasisWorkflowJobBuilder::new("job-textops-1")
-    .with_job_type("workflow.grapheme.textops")
-    .with_payload_ref(serde_json::to_string(&serde_json::json!({
-        "mode": "extract_keywords",
-        "text": "Stasis provides durable orchestration for AI-driven workflows with policy enforcement.",
-        "max_items": 5
-    }))?)
-    .with_scheduled_at(Utc::now())
-    .build();
+use stasis::prelude::*;
+
+fn textops_job() -> NewJob {
+    let now = chrono::Utc::now();
+    NewJob {
+        id: "job-textops-1".into(),
+        queue: "default".into(),
+        job_type: "workflow.grapheme.textops".into(),
+        payload_ref: serde_json::json!({
+            "mode": "extract_keywords",
+            "text": "Stasis provides durable orchestration for AI-driven workflows with policy enforcement.",
+            "max_items": 5
+        })
+        .to_string(),
+        priority: 100,
+        max_attempts: 1,
+        idempotency_key: "idem-job-textops-1".into(),
+        correlation_id: "job-textops-1".into(),
+        causation_id: "stasis-client".into(),
+        trace_id: "trace-job-textops-1".into(),
+        input_provenance: None,
+        placement: PlacementConstraints::default(),
+        scheduled_at: now,
+        backoff_policy: BackoffPolicy::default(),
+    }
+}
+
+fn main() {
+    let _ = textops_job();
+}
 ```
 
 ---
@@ -367,11 +428,29 @@ Every Grapheme job attempt records a structured JSON `diagnostics` blob in the a
 All Grapheme job attempts are recorded in the durable attempt store and are reachable via `InvestigateRuntimeLineage`. The `execution_id` (`grapheme:<artifact_id>`) from success diagnostics is the stable reference to the engine artifact for a given execution.
 
 ```rust
-use stasis::application::use_cases::investigate_runtime_lineage::InvestigateRuntimeLineage;
+use stasis::application::runtime::in_memory_runtime::{
+    InMemoryJobAttemptStore, InMemoryOutboxStore,
+};
+use stasis::application::use_cases::investigate_runtime_lineage::{
+    InvestigateRuntimeLineage, RuntimeLineageQuery,
+};
 
-let lineage = investigate.for_job("job-echo-1").await?;
-for attempt in &lineage.attempts {
-    println!("attempt {} diagnostics: {}", attempt.attempt_number, attempt.diagnostics.as_deref().unwrap_or("none"));
+#[tokio::main]
+async fn main() -> stasis::domain::errors::Result<()> {
+    let investigate = InvestigateRuntimeLineage::new(
+        InMemoryJobAttemptStore::default(),
+        InMemoryOutboxStore::default(),
+    );
+    let lineage = investigate
+        .execute(RuntimeLineageQuery {
+            job_id: Some("job-echo-1".into()),
+            ..Default::default()
+        })
+        .await?;
+    for attempt in &lineage.attempts {
+        println!("attempt {}", attempt.attempt_number);
+    }
+    Ok(())
 }
 ```
 
@@ -383,28 +462,39 @@ The `WorkflowEngine` port in `src/ports/outbound/runtime/workflow_engine.rs` dec
 
 ```rust
 use std::sync::Arc;
-use async_trait::async_trait;
-use stasis::ports::outbound::runtime::workflow_engine::{WorkflowEngine, WorkflowExecutionOutput};
+
+use stasis::async_trait;
 use stasis::domain::errors::Result;
+use stasis::ports::outbound::runtime::workflow_engine::{WorkflowEngine, WorkflowExecutionOutput};
 
 struct StubWorkflowEngine;
 
 #[async_trait]
 impl WorkflowEngine for StubWorkflowEngine {
-    async fn execute_grapheme_source(&self, _source: &str) -> Result<WorkflowExecutionOutput> {
+    async fn execute_grapheme_source(
+        &self,
+        _source: &str,
+        _state_current: Option<&serde_json::Value>,
+    ) -> Result<WorkflowExecutionOutput> {
         Ok(WorkflowExecutionOutput {
-            run_id: "grapheme:stub-001".to_string(),
+            run_id: "grapheme:stub-001".into(),
             execution: serde_json::json!({"ok": true}),
             final_state: serde_json::json!({}),
             lint_warnings: serde_json::json!([]),
         })
     }
 }
+
+fn main() {
+    let _engine = Arc::new(StubWorkflowEngine);
+}
 ```
 
-Pass it to any handler directly:
+`GraphemeEchoJobHandler::new` takes `Arc<dyn WorkflowEngine>`. That handler type is compiled with the `grapheme` feature. `full` includes `grapheme-host`, which includes `grapheme`.
 
-```rust
+Pass that engine to a handler. This call needs the `grapheme` feature, so it is not part of the default-feature doctests:
+
+```rust,ignore
 let engine = Arc::new(StubWorkflowEngine);
 let handler = GraphemeEchoJobHandler::new(engine);
 ```

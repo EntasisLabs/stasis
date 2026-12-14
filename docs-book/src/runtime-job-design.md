@@ -309,11 +309,25 @@ Store traits use `StoreBound` plus the `async_store!` macro:
 
 `JobContext` wait futures follow that split: `Send` natively, not `Send` on `wasm32`.
 
-## SurrealDB Notes
+## Store notes
 
-- Prefer indexed fields: state, queue, scheduled_at, lease_expires_at.
+The job engine is `StoreRuntime` over in-memory, SQLite, SurrealDB, and Durable Object SQLite. SurrealDB is not the primary store. The default build is in-memory and does not link Surreal.
+
+- Prefer indexed fields on every SQL or Surreal backend: state, queue, scheduled_at, lease_expires_at.
 - Keep payload_ref small and immutable.
 - Keep state changes append-observable via outbox/event rows.
+
+## Open questions
+
+Settled:
+
+1. Cron parsing uses the `cron` crate 0.12. Expressions have a seconds field (6 or 7 fields). See [Recurring jobs](./recurring-jobs.md).
+2. Dead-letter replay is `RuntimeSdk::replay_dead_letter` (keeps step rows) and `replay_dead_letter_resetting_steps` (drops them and bumps the generation).
+
+Still open:
+
+1. Preferred queue partition strategy.
+2. Backoff policy defaults per queue class.
 
 ## Testing Matrix
 

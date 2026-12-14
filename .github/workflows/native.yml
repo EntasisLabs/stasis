@@ -110,3 +110,29 @@ jobs:
           name: dst-nightly-failure
           path: dst-failure.txt
           if-no-files-found: ignore
+
+  docs:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Doc tests and the receive example
+        run: |
+          cargo test --doc -p stasis-rs --no-default-features
+          cargo run -p stasis-rs --example receive_steps --no-default-features
+
+      - name: Install mdbook
+        run: |
+          cargo install mdbook --version 0.4.52 --locked
+          cargo install mdbook-mermaid --version 0.16.2 --locked
+
+      - name: Build the book
+        run: mdbook build docs-book
+
+      - name: Relative links
+        run: python3 scripts/check-book-links.py

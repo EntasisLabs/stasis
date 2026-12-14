@@ -3,6 +3,9 @@ title = "Stasis Architecture Book"
 authors = ["Tom Vazquez"]
 language = "en"
 
+[rust]
+edition = "2024"
+
 [preprocessor]
 
 [preprocessor.mermaid]

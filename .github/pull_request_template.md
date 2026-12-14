@@ -1,17 +1,12 @@
-## Architecture Checklist
-
-- [ ] This PR references the architecture RFC and implementation plan:
-  - docs/design/stasis-framework-rfc.md
-  - docs/design/stasis-framework-implementation-plan.md
-- [ ] Layer boundaries are preserved (app -> stasis APIs -> ports -> adapters)
-- [ ] No direct adapter orchestration is introduced in consumer apps
-- [ ] Runtime diagnostics/lineage behavior is preserved or explicitly updated
-- [ ] Tests were added/updated for architecture-impacting changes
-
 ## Summary
 
-Describe the change and why it aligns with the roadmap.
+Describe the change and why it is needed.
 
 ## Validation
 
-List commands and key outcomes (for example: cargo test -p stasis).
+- [ ] `cargo test -p stasis-rs --lib --tests --no-default-features --features full,transport-rabbitmq`
+- [ ] `cargo test --doc -p stasis-rs`
+
+## Architecture notes
+
+If this change affects runtime boundaries, say how it lines up with `docs/design/stasis-framework-rfc.md`.

@@ -1,111 +1,113 @@
-# Getting Started
+# Quickstart
 
 ## Document Metadata
 
 - Document Type: Quickstart Guide
 - Audience: Beginner, Engineer
 - Stability: Stable
-- Last Verified: 2026-05-24
+- Last Verified: 2026-12-14
 - Verified Against:
-  - src/application/runtime/stasis_runtime_builder.rs
-  - src/application/orchestration/runtime_job_payloads.rs
-  - src/application/orchestration/runtime_workflow_job_builder.rs
   - src/sdk/runtime_sdk.rs
+  - src/sdk/worker.rs
+  - src/domain/runtime/typed_contract.rs
+  - src/application/runtime/typed_job.rs
+  - README.md
 
 ## Purpose
 
-Get a first Stasis runtime working in minutes: build a runtime, enqueue one job, process one queue tick, and inspect resulting runtime state.
+Define a job, enqueue it, and run it on the in-memory kernel. The program below compiles with the default features, which are empty.
 
-Naming note:
+`RuntimeSdk` is the runtime handle. `StasisRuntime` is a type alias of the same type.
 
-1. This guide uses `StasisRuntime` as the public name.
-2. In current code, this is implemented by `RuntimeSdk`.
+## Install
 
-## What You Will Build
+```toml
+[dependencies]
+stasis-rs = "0.17"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
 
-In this page, you will:
+The package name is `stasis-rs`. The library name is `stasis`. `#[stasis::async_trait]` comes from this crate.
 
-1. Create an in-memory runtime.
-2. Build a prompt workflow job payload.
-3. Enqueue and process one job.
-4. Read a simple runtime stats snapshot.
+`cargo add stasis-rs` builds the in-memory kernel: jobs, queues, retries, waits, steps, and receive endpoints. SQLite, SurrealDB, the dashboard, Grapheme, Locus, and HTTP are the `full` feature (see [Feature flags](./feature-flags.md)).
 
-## First Runtime Walkthrough
+## A job that runs
 
 ```rust
-use stasis::application::orchestration::runtime_job_payloads::PromptJobPayload;
-use stasis::application::orchestration::runtime_workflow_job_builder::RuntimeWorkflowJobBuilder;
-use stasis::prelude::{RuntimeBackend, RuntimeSdk, StasisRuntimeBuilder};
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Serialize, Deserialize)]
+struct SendWelcomeEmail {
+    user_id: u64,
+}
+
+impl StasisJob for SendWelcomeEmail {
+    const NAME: &'static str = "send_welcome_email";
+    const VERSION: u32 = 1;
+    type Output = ();
+}
+
+struct SendWelcomeEmailHandler;
+
+#[stasis::async_trait]
+impl JobConsumer<SendWelcomeEmail> for SendWelcomeEmailHandler {
+    async fn consume(&self, job: SendWelcomeEmail, _ctx: JobContext) -> JobResult<()> {
+        println!("sending welcome email to user {}", job.user_id);
+        Ok(())
+    }
+}
 
 #[tokio::main]
-async fn main() -> stasis::domain::errors::Result<()> {
-    // 1) Build a runtime composition.
-    let composition = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
-        .build()
+async fn main() -> Result<()> {
+    let stasis = RuntimeSdk::in_memory().await?;
+    stasis.register_consumer(SendWelcomeEmailHandler)?;
+
+    stasis
+        .enqueue_job(SendWelcomeEmail { user_id: 42 })
+        .send()
         .await?;
 
-    // 2) Wrap it with the backend-agnostic facade.
-    let runtime = RuntimeSdk::new(composition); // StasisRuntime naming in docs
-
-    // 3) Create one prompt job payload.
-    let payload = PromptJobPayload {
-        user_prompt: "Say hello from Stasis".to_string(),
-        system_prompt: Some("You are a concise assistant".to_string()),
-        policy_profile: None,
-        model_hint: None,
-        memory_policy: None,
-    };
-
-    // 4) Build and enqueue the job.
-    let job = RuntimeWorkflowJobBuilder::for_prompt("hello-job", &payload)?.build();
-    runtime.enqueue(job).await?;
-
-    // 5) Process one queue tick.
-    let processed = runtime.process_once("default", "worker-1").await?;
-    println!("processed job id: {:?}", processed);
-
-    // 6) Inspect snapshot metrics.
-    let stats = runtime.stats_snapshot(100).await?;
-    println!(
-        "enqueued={}, running={}, succeeded={}, dead_letter={}",
-        stats.enqueued_jobs, stats.running_jobs, stats.succeeded_jobs, stats.dead_letter_jobs
-    );
-
+    while stasis.process_once("default", "worker-1").await?.is_some() {}
     Ok(())
 }
 ```
 
-## Common Beginner Notes
+`NAME` is the job type stored on the row. `enqueue_job` writes the job before `send` returns. `process_once` leases one due job. A production process uses [`worker()`](./workers.md) instead of the loop.
 
-1. Use `RuntimeBackend::InMemory` first. It removes database setup from your first run.
-2. Keep `queue` as `default` until your first workflow is stable.
-3. `process_once` is perfect for tests and tutorials. Production workers typically run it in a loop.
-4. If no chat client is configured, Stasis uses `GenaiChatClient::from_env()` when handlers need model calls.
+## What the handler can do
 
-## Environment and secrets
+`JobContext` is the second argument. From a handler you can:
 
-For local development, copy `.env.example` to `.env` and call `bootstrap()` once at startup:
+- memoize a side effect with [`ctx.step`](./durable-steps.md)
+- park for a signal with [`ctx.wait_for`](./waits-and-signals.md)
+- enqueue a follow-up with [`ctx.continue_with`](./continuations.md)
+- read a service registered on the builder with `ctx.service::<T>()`
+
+Those pages are the next stop. The same kernel accepts messages on a [receive endpoint](./receiving-messages.md).
+
+## Environment files
+
+`bootstrap()` reads process environment on every build. Loading a `.env` file needs the `env-fs` feature, which `full` includes.
 
 ```rust
 use stasis::config_prelude::{bootstrap, with_default};
 
-#[tokio::main]
-async fn main() -> stasis::domain::errors::Result<()> {
-    bootstrap().map_err(stasis::domain::errors::StasisError::PortFailure)?;
-    let model = with_default("STASIS_LLM_MODEL", "gpt-4o-mini");
-    // ...
+fn main() -> Result<(), stasis::config_prelude::EnvError> {
+    let _report = bootstrap()?;
+    let _model = with_default("STASIS_LLM_MODEL", "gpt-4o-mini");
     Ok(())
 }
 ```
 
-See [Environment Configuration](./environment-configuration.md) for Vault/file secret mounts and the full variable reference.
+`bootstrap` returns `EnvError`, not `StasisError`. See [Environment configuration](./environment-configuration.md).
 
-## What To Read Next
+Prompt, tool-loop, and agent jobs are off until you enable the `ai` feature or call `.with_ai()`. They also need an LLM client (`llm-genai` or `llm-openai-http`). That path is [AI jobs](./llm-providers.md), not this page.
 
-1. [Environment Configuration](./environment-configuration.md) for `.env`, secrets dir, and Vault-friendly mounts.
-2. [Runtime Builder and Wiring Guide](./runtime-builder.md) for all builder options.
-2. [Job Runtime Design](./runtime-job-design.md) for lifecycle and durability semantics.
-3. [Extension Points and Port Contracts](./extension-points.md) for custom adapters.
-4. [Production Agentic Workflows](./cookbook/production-agentic-workflows.md) for real-provider loop and orchestration examples.
-5. [Dashboard Operations Guide](./dashboard-operations-guide.md) for operator workflows and route contracts.
-6. [Cookbook Overview](./cookbook.md) for copy/paste production recipes.
+## What to read next
+
+1. [Core concepts](./core-concepts.md)
+2. [Defining jobs](./defining-jobs.md)
+3. [Workers](./workers.md)
+4. [Feature flags](./feature-flags.md)

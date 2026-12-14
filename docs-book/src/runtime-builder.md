@@ -22,8 +22,8 @@ Document the `StasisRuntimeBuilder` API — the single composition point for wir
 ## Invariants
 
 1. `StasisRuntimeBuilder::new(backend)` is the only supported entry point for runtime composition.
-2. All handler groups are **included by default**. Use `without_*` methods to opt out.
-3. If no chat client is provided, `GenaiChatClient::from_env()` is used — model selection is then driven by environment variables.
+2. Cluster control handlers are included by default. Prompt, tool-loop, agent, memory, orchestration, and Grapheme handlers are off unless the [`ai` feature](./feature-flags.md) is enabled or you call `.with_ai()`. `without_*` opts out of a group that was turned on. Memory adapters are the separate `locus` feature.
+3. When `llm-genai` is enabled and no chat client was set, `GenaiChatClient::from_env()` is used. That client is not part of the default kernel.
 4. If `.with_locus_memory()` is called and no explicit memory ports are provided, Locus is bootstrapped on the runtime backend: in-memory, SQLite, or the Surreal database already open.
 5. Middleware is applied in registration order — first registered wraps outermost.
 6. `build()` is async and must be awaited. It wires all handlers into the runtime before returning `RuntimeComposition`.
@@ -105,15 +105,23 @@ let builder = StasisRuntimeBuilder::new(RuntimeBackend::SurrealWs {
 
 ## Minimal Working Setup
 
-This composes a runtime with all default handlers and `GenaiChatClient::from_env()` as the chat client:
+`StasisRuntimeBuilder::new` does not register AI handlers. Call `.with_ai()`, or build with the `ai` feature, when the runtime should accept prompt, tool-loop, agent, memory, orchestration, and workflow jobs. Cluster control handlers are registered either way.
 
 ```rust
-let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
-    .build()
-    .await?;
+use stasis::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let runtime = StasisRuntimeBuilder::new(RuntimeBackend::InMemory)
+        .with_ai()
+        .build()
+        .await?;
+    let _ = runtime;
+    Ok(())
+}
 ```
 
-All handler groups are active. No middleware is applied beyond the chat client itself.
+A chat client is used only when one is configured or when `llm-genai` supplies `GenaiChatClient::from_env()`. Middleware is not applied unless you register it. See [Feature flags](./feature-flags.md).
 
 ---
 
@@ -121,7 +129,7 @@ All handler groups are active. No middleware is applied beyond the chat client i
 
 Call `stasis::config_prelude::bootstrap()` once at process entry to load `.env` (when present) and file secrets from `STASIS_SECRETS_DIR`. See [Environment Configuration](./environment-configuration.md).
 
-When using the default chat client (`GenaiChatClient::from_env()`), configure provider and model routing via environment variables:
+When `llm-genai` is enabled and you rely on `GenaiChatClient::from_env()`, configure provider and model routing via environment variables:
 
 ```bash
 export STASIS_LLM_PROVIDER=openai
@@ -225,6 +233,7 @@ Provide custom implementations for any combination of the three memory ports:
 let runtime = StasisRuntimeBuilder::new(RuntimeBackend::SurrealMem {
     namespace: "stasis".to_string(),
     database: "runtime".to_string(),
+    auth: None,
 })
     .with_memory_context_reader(Arc::new(my_reader))
     .with_memory_context_writer(Arc::new(my_writer))
@@ -245,6 +254,7 @@ Thread records track execution continuity for orchestration patterns and agent s
 let runtime = StasisRuntimeBuilder::new(RuntimeBackend::SurrealMem {
     namespace: "stasis".to_string(),
     database: "runtime".to_string(),
+    auth: None,
 })
     .with_thread_store(Arc::new(SurrealThreadStore::new(db.clone())))
     .build()
@@ -255,7 +265,7 @@ let runtime = StasisRuntimeBuilder::new(RuntimeBackend::SurrealMem {
 
 ## Handler Groups
 
-All handler groups are included by default. Opt out with `without_*` methods:
+AI handler groups are registered when the `ai` feature is on, or when you call `.with_ai()`. Cluster control handlers stay registered unless you call `.without_cluster_control_handlers()`. Opt out of an AI group with `without_*`:
 
 | Method | Handlers disabled |
 |---|---|

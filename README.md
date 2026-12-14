@@ -649,7 +649,7 @@ The `ai` feature turns those handlers on for every `StasisRuntimeBuilder::new`. 
 
 - **Workflows**: run [Grapheme](https://github.com/EntasisLabs/grapheme) graphs as jobs, with a visual builder in the dashboard. [Guide](docs-book/src/grapheme-workflow-handlers.md)
 - **Memory**: store and recall context through [Locus](https://github.com/EntasisLabs/locus). [Guide](docs-book/src/memory-operations.md)
-- **Clusters**: node heartbeats, queue ownership, coordinator failover, and signed job hand-off between nodes. [Guide](docs-book/src/control-plane-endpoint-routing.md)
+- **Clusters**: node heartbeats, queue ownership, coordinator failover, and signed job hand-off between nodes. [Guide](docs-book/src/clusters.md)
 - **WebAssembly**: the kernel builds for `wasm32-unknown-unknown`, with an npm package in [`stasis-wasm`](stasis-wasm). [Browser guide](docs-book/src/cookbook/embed-stasis-browser-host.md), [Durable Objects guide](docs-book/src/workers-durable-sqlite.md)
 - **OpenTelemetry**: traces and metrics behind the `otel` feature. [Guide](docs-book/src/opentelemetry.md)
 - **stasisd**: declare recurring schedules in TOML or YAML and let a daemon reconcile them. [Guide](docs-book/src/stasisd.md)

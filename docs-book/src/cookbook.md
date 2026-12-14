@@ -25,7 +25,7 @@ Each recipe is:
 3. Use Workflow Builder Starting Object to standardize deterministic graph runs.
 4. Apply Identity Memory Change Control for governed relationship updates.
 5. Use Memory Maintenance and Rollups for long-term memory hygiene.
-6. Use Embed Stasis in a Browser Host for the slim WASM kernel (`--no-default-features`).
+6. Use [Embed Stasis in a Browser Host](./cookbook/embed-stasis-browser-host.md) for the wasm32 kernel. Default features are already empty, so `--no-default-features` is the same build.
 
 ## Recipe Index
 

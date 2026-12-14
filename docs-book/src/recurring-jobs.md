@@ -47,27 +47,31 @@ Document the `RecurringDefinition` contract, schedule materialization semantics,
 
 ## Cron Expression Format
 
-`cron_expr` uses the standard 5-field cron format as supported by the `cron` crate:
+`cron_expr` is parsed with `cron` 0.12 `Schedule::from_str`. The parser requires **6 or 7 fields, and the first field is seconds**. A 5-field crontab expression is rejected. The year field is optional.
 
+```text
+┌──────────── second        (0–59)
+│ ┌────────── minute        (0–59)
+│ │ ┌──────── hour          (0–23)
+│ │ │ ┌────── day of month  (1–31)
+│ │ │ │ ┌──── month         (1–12 or JAN–DEC)
+│ │ │ │ │ ┌── day of week   (0–6 or SUN–SAT; 7 is also Sunday)
+│ │ │ │ │ │ ┌ year          (optional)
+│ │ │ │ │ │ │
+* * * * * * *
 ```
-┌─────────── minute        (0–59)
-│ ┌───────── hour           (0–23)
-│ │ ┌─────── day of month   (1–31)
-│ │ │ ┌───── month          (1–12)
-│ │ │ │ ┌─── day of week    (0–6, Sun=0)
-│ │ │ │ │
-* * * * *
-```
+
+`0 0 9 * * Mon-Fri *` is 09:00:00 on weekdays. `0 0 9 * * Mon-Fri` is the same schedule without a year field. `stasisd` examples use 7 fields.
 
 ### Examples
 
 | Expression | Schedule |
 |---|---|
-| `0 * * * *` | Every hour at minute 0 |
-| `*/15 * * * *` | Every 15 minutes |
-| `0 9 * * 1-5` | Weekdays at 09:00 |
-| `30 2 * * 0` | Sundays at 02:30 |
-| `0 0 1 * *` | First day of each month at midnight |
+| `0 0 * * * * *` | Every hour, at minute 0, second 0 |
+| `0 */15 * * * * *` | Every 15 minutes |
+| `0 0 9 * * Mon-Fri *` | Weekdays at 09:00:00 |
+| `0 30 2 * * Sun *` | Sundays at 02:30:00 |
+| `0 0 0 1 * * *` | First day of each month at 00:00:00 |
 
 ---
 
@@ -75,14 +79,7 @@ Document the `RecurringDefinition` contract, schedule materialization semantics,
 
 `timezone` accepts any valid IANA timezone identifier. Schedule evaluation converts the reference time into the specified timezone before computing the next occurrence, then converts the result back to UTC for storage.
 
-```rust
-// Schedule evaluated in US Eastern time
-RecurringDefinition {
-    timezone: "America/New_York".to_string(),
-    cron_expr: "0 9 * * 1-5".to_string(), // 09:00 ET on weekdays
-    ..
-}
-```
+Weekday 09:00 in US Eastern time is `cron_expr = "0 0 9 * * Mon-Fri *"` and `timezone = "America/New_York"`. The registration below is a complete value.
 
 Use `"UTC"` for schedules that should not adjust for local time or daylight saving transitions.
 
@@ -93,23 +90,30 @@ Use `"UTC"` for schedules that should not adjust for local time or daylight savi
 ```rust
 use stasis::prelude::*;
 
-let definition = RecurringDefinition {
-    id: "daily-report".to_string(),
-    queue: "reports".to_string(),
-    job_type: "workflow.report.generate".to_string(),
-    payload_template_ref: "{}".to_string(),
-    cron_expr: "0 6 * * *".to_string(),
-    timezone: "UTC".to_string(),
-    jitter_seconds: 0,
-    enabled: true,
-    max_attempts: 3,
-    next_run_at: Utc::now(),
-    last_run_at: None,
-    lease_owner: None,
-    lease_expires_at: None,
-};
+fn daily_report() -> RecurringDefinition {
+    RecurringDefinition {
+        id: "daily-report".into(),
+        queue: "reports".into(),
+        job_type: "workflow.report.generate".into(),
+        payload_template_ref: "{}".into(),
+        cron_expr: "0 0 6 * * * *".into(),
+        timezone: "UTC".into(),
+        jitter_seconds: 0,
+        enabled: true,
+        max_attempts: 3,
+        next_run_at: chrono::Utc::now(),
+        last_run_at: None,
+        lease_owner: None,
+        lease_expires_at: None,
+    }
+}
 
-runtime.register_recurring(definition).await?;
+#[tokio::main]
+async fn main() -> Result<()> {
+    let runtime = RuntimeSdk::in_memory().await?;
+    runtime.register_recurring(daily_report()).await?;
+    Ok(())
+}
 ```
 
 ---
@@ -119,8 +123,15 @@ runtime.register_recurring(definition).await?;
 `materialize_recurring_now` processes all due definitions and enqueues jobs:
 
 ```rust
-let count = runtime.materialize_recurring_now("scheduler-instance-1").await?;
-// count = number of jobs materialized this tick
+use stasis::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let runtime = RuntimeSdk::in_memory().await?;
+    let count = runtime.materialize_recurring_now("scheduler-instance-1").await?;
+    let _ = count;
+    Ok(())
+}
 ```
 
 The scheduler ID (`"scheduler-instance-1"`) identifies the calling instance for lease ownership. Use a stable, unique identifier per scheduler process.
@@ -146,10 +157,11 @@ For each due definition with `enabled: true`:
 `jitter_seconds` offsets the `scheduled_at` of materialized jobs. Use it to spread load when multiple recurring definitions fire simultaneously:
 
 ```rust
-// Spread three definitions by 10 seconds each
-definition_a.jitter_seconds = 0;
-definition_b.jitter_seconds = 10;
-definition_c.jitter_seconds = 20;
+fn spread(definition: &mut stasis::prelude::RecurringDefinition, seconds: i64) {
+    definition.jitter_seconds = seconds;
+}
+
+fn main() {}
 ```
 
 ---
@@ -159,14 +171,37 @@ definition_c.jitter_seconds = 20;
 Set `enabled: false` and save the definition. The next `materialize_recurring_now` tick will skip it without error:
 
 ```rust
-definition.enabled = false;
-runtime.recurring_store.save(definition).await?;
+use stasis::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let runtime = RuntimeSdk::in_memory().await?;
+    let mut definition = RecurringDefinition {
+        id: "daily-report".into(),
+        queue: "reports".into(),
+        job_type: "workflow.report.generate".into(),
+        payload_template_ref: "{}".into(),
+        cron_expr: "0 0 6 * * * *".into(),
+        timezone: "UTC".into(),
+        jitter_seconds: 0,
+        enabled: true,
+        max_attempts: 3,
+        next_run_at: chrono::Utc::now(),
+        last_run_at: None,
+        lease_owner: None,
+        lease_expires_at: None,
+    };
+    runtime.register_recurring(definition.clone()).await?;
+    definition.enabled = false;
+    runtime.save_recurring(definition).await?;
+    Ok(())
+}
 ```
 
 ---
 
 ## Non-Goals
 
-- `RecurringDefinition` does not support sub-minute schedules. The minimum granularity is one minute.
+- Expressions include a seconds field. How soon a sub-minute schedule runs depends on how often the worker calls `materialize_recurring_now`.
 - Materialization does not guarantee exactly-once job creation in the presence of network partitions. The `idempotency_key` is the mechanism that deduplicates jobs created within the same second.
 - The `payload_template_ref` is passed as a literal string — no template interpolation is performed at materialization time. Dynamic payloads require a custom scheduler that builds and registers definitions at runtime.

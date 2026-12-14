@@ -156,7 +156,7 @@ impl AgentTurnJobPayload {
     }
 }
 
-/// Durable external turn that parks via [`JobExecutionOutcome::Deferred`] until ingress completes.
+/// Durable external turn that parks via [`JobExecutionOutcome::Deferred`](crate::application::runtime::in_memory_runtime::JobExecutionOutcome::Deferred) until ingress completes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentTurnWaitableJobPayload {
     pub agent_id: String,

@@ -60,7 +60,66 @@ pub use stasis_macros::stasis_tool;
 #[doc = include_str!("../README.md")]
 pub mod readme_doctests {}
 
-/// [`async_trait`](https://docs.rs/async-trait) attribute used by [`JobConsumer`].
+/// Book guides. Compiled by `cargo test --doc` and omitted from rustdoc output.
+#[cfg(doctest)]
+mod book_guides {
+    macro_rules! guide {
+        ($name:ident, $path:literal) => {
+            #[doc = include_str!($path)]
+            pub mod $name {}
+        };
+    }
+
+    guide!(getting_started, "../docs-book/src/getting-started.md");
+    guide!(defining_jobs, "../docs-book/src/defining-jobs.md");
+    guide!(scheduling, "../docs-book/src/scheduling.md");
+    guide!(continuations, "../docs-book/src/continuations.md");
+    guide!(waits_and_signals, "../docs-book/src/waits-and-signals.md");
+    guide!(durable_steps, "../docs-book/src/durable-steps.md");
+    guide!(execution_model, "../docs-book/src/execution-model.md");
+    guide!(receiving_messages, "../docs-book/src/receiving-messages.md");
+    guide!(workers, "../docs-book/src/workers.md");
+    guide!(storage_backends, "../docs-book/src/storage-backends.md");
+    guide!(clusters, "../docs-book/src/clusters.md");
+    guide!(recurring_jobs, "../docs-book/src/recurring-jobs.md");
+}
+
+#[cfg(doctest)]
+mod grapheme_engine_stub {
+    //! ```
+    //! use std::sync::Arc;
+    //! use stasis::async_trait;
+    //! use stasis::domain::errors::Result;
+    //! use stasis::ports::outbound::runtime::workflow_engine::{
+    //!     WorkflowEngine, WorkflowExecutionOutput,
+    //! };
+    //!
+    //! struct Stub;
+    //!
+    //! #[async_trait]
+    //! impl WorkflowEngine for Stub {
+    //!     async fn execute_grapheme_source(
+    //!         &self,
+    //!         _source: &str,
+    //!         _state_current: Option<&serde_json::Value>,
+    //!     ) -> Result<WorkflowExecutionOutput> {
+    //!         Ok(WorkflowExecutionOutput {
+    //!             run_id: "grapheme:stub".into(),
+    //!             execution: serde_json::json!({}),
+    //!             final_state: serde_json::json!({}),
+    //!             lint_warnings: serde_json::json!([]),
+    //!         })
+    //!     }
+    //! }
+    //!
+    //! fn main() {
+    //!     let _engine = Arc::new(Stub);
+    //! }
+    //! ```
+}
+
+/// [`async_trait`](https://docs.rs/async-trait) attribute used by
+/// [`JobConsumer`](crate::application::runtime::typed_job::JobConsumer).
 pub use async_trait::async_trait;
 
 #[doc(hidden)]
@@ -73,7 +132,7 @@ pub mod macro_support {
 
 /// Minimal runtime imports for consumers integrating job handlers and runtime wiring.
 ///
-/// `JobConsumer::on_lifecycle` receives [`JobLifecycleEvent`] after each persisted
+/// `JobConsumer::on_lifecycle` receives [`JobLifecycleEvent`](crate::application::runtime::job_lifecycle::JobLifecycleEvent) after each persisted
 /// transition so app-level pending/finishing status can roll back on defer, retry,
 /// cancel, or dead-letter.
 pub mod runtime_prelude {
@@ -85,12 +144,11 @@ pub mod runtime_prelude {
     pub use crate::application::runtime::job_context::{
         JobConsumeError, JobContext, JobResult, StepKey,
     };
-    pub use crate::domain::runtime::step::LoseStepCommit;
-    pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
     pub use crate::application::runtime::job_continuation::{
         ContinuationBuilder, ContinuationReceipt,
     };
     pub use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, StaleRecoverReport};
+    pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
     pub use crate::application::runtime::runtime_factory::{
         RuntimeBackend, RuntimeComposition, RuntimeFactory, SurrealAuth,
     };
@@ -113,6 +171,7 @@ pub mod runtime_prelude {
     pub use crate::domain::runtime::resource_lease::{
         FencingToken, OwnerId, ResourceKey, ResourceLease,
     };
+    pub use crate::domain::runtime::step::LoseStepCommit;
     pub use crate::domain::runtime::typed_contract::{
         JobDeclaration, RetryPolicy, StasisEvent, StasisJob,
     };

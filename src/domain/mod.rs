@@ -1,3 +1,4 @@
+//! Domain types: jobs, errors, and runtime records. No I/O.
 pub mod agent;
 pub mod entities;
 pub mod errors;
