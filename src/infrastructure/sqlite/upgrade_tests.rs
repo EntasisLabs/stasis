@@ -269,7 +269,10 @@ async fn executor_v1_database_upgrades_inside_apply_schema() {
             &[],
         )
         .unwrap();
-    assert_eq!(version[0].i64(0).unwrap(), 5);
+    assert_eq!(
+        version[0].i64(0).unwrap(),
+        MIGRATIONS.last().expect("migrations").0
+    );
     let leftover = exec
         .query("SELECT CAST(COUNT(*) AS TEXT) FROM job", &[])
         .unwrap();

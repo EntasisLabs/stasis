@@ -42,6 +42,14 @@ pub enum Poison {
     Json,
 }
 
+pub fn poison_reason(poison: Poison) -> &'static str {
+    match poison {
+        Poison::MessageId => "message_id",
+        Poison::BodyLimit => "body_limit",
+        Poison::Json => "json",
+    }
+}
+
 /// `rabbitmq-v1-` plus the hex sha256 of `namespace`, a NUL byte, and `message_id`.
 pub fn rabbitmq_idempotency_key(namespace: &str, message_id: &str) -> String {
     let digest = Sha256::new()

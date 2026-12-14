@@ -1,4 +1,4 @@
-# ADR-0014 Durable Steps
+# ADR-0015 Durable Steps
 
 ## Document Metadata
 
@@ -58,7 +58,7 @@ Succeeded and canceled jobs drop step rows. Delete and terminal prune drop them 
 
 ### 4) Stores
 
-In-memory state holds the rows. SQLite and the Durable Object executor persist them through migration v5 (`runtime_step`, `runtime_step_scope`) and the row engine, so the transition stays the in-memory one inside one SQL transaction. SurrealDB uses schemaless `job_step` and `job_step_scope`. Surreal stays on 4.1.0.
+In-memory state holds the rows. SQLite and the Durable Object executor persist them through migration v6 (`runtime_step`, `runtime_step_scope`) and the row engine, so the transition stays the in-memory one inside one SQL transaction. Version 5 is the poison table from ADR-0014. SurrealDB uses schemaless `job_step` and `job_step_scope`. Surreal stays on 4.1.0.
 
 ## Alternatives considered
 

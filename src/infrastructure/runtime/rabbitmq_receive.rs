@@ -220,10 +220,20 @@ where
         .properties
         .message_id()
         .as_ref()
-        .map(|value| value.as_str());
-    let body = match ingress::classify_body(message_id, &delivery.data) {
+        .map(|value| value.as_str().to_string());
+    let raw = delivery.data.clone();
+    let body = match ingress::classify_body(message_id.as_deref(), &raw) {
         Ok(body) => body,
-        Err(_) => {
+        Err(poison) => {
+            note_rabbit_poison(
+                runtime,
+                &spec.queue,
+                ingress::poison_reason(poison),
+                None,
+                message_id,
+                &raw,
+            )
+            .await;
             return if reject(delivery).await {
                 Settle::Continue
             } else {
@@ -231,11 +241,20 @@ where
             };
         }
     };
-    let key = rabbitmq_idempotency_key(spec.namespace.as_str(), message_id.unwrap_or(""));
+    let key = rabbitmq_idempotency_key(spec.namespace.as_str(), message_id.as_deref().unwrap_or(""));
     let admitted = {
         let envelope = match ingress::typed_envelope(spec.meta.version, &body) {
             Ok(envelope) => envelope,
-            Err(_) => {
+            Err(poison) => {
+                note_rabbit_poison(
+                    runtime,
+                    &spec.queue,
+                    ingress::poison_reason(poison),
+                    Some(key),
+                    message_id,
+                    &body,
+                )
+                .await;
                 return if reject(delivery).await {
                     Settle::Continue
                 } else {
@@ -272,9 +291,69 @@ where
     }
 }
 
+pub(crate) async fn note_rabbit_poison<J, R, O, A, W, Cn, I, L>(
+    runtime: &StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    queue: &str,
+    reason: &str,
+    idempotency_key: Option<String>,
+    message_id: Option<String>,
+    body: &[u8],
+) where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: OutboxStore + Clone + 'static,
+    A: JobAttemptStore + Clone + 'static,
+    W: DurableWaitStore + Clone + 'static,
+    Cn: JobContinuationStore + Clone + 'static,
+    I: InboundTriggerStore + Clone + 'static,
+    L: ResourceLeaseStore + Clone + 'static,
+{
+    let _ = runtime
+        .record_poison_rejection(
+            "rabbitmq",
+            queue,
+            reason,
+            idempotency_key,
+            message_id,
+            body,
+        )
+        .await;
+}
+
 async fn reject(delivery: lapin::message::Delivery) -> bool {
     delivery
         .reject(BasicRejectOptions { requeue: false })
         .await
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_rabbit_poison;
+    use crate::application::runtime::in_memory_runtime::InMemoryRuntime;
+    use crate::application::runtime::ingress::{self, Poison};
+
+    #[tokio::test]
+    async fn rabbit_reject_path_writes_a_poison_record() {
+        let runtime = InMemoryRuntime::new();
+        let body = b"not-json";
+        let poison = ingress::classify_body(Some("msg-1"), body).unwrap_err();
+        assert_eq!(poison, Poison::Json);
+        note_rabbit_poison(
+            &runtime,
+            "orders",
+            ingress::poison_reason(poison),
+            None,
+            Some("msg-1".into()),
+            body,
+        )
+        .await;
+        let rows = runtime.list_poison_records(10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source, "rabbitmq");
+        assert_eq!(rows[0].endpoint, "orders");
+        assert_eq!(rows[0].reason, "json");
+        assert_eq!(rows[0].message_id.as_deref(), Some("msg-1"));
+        assert_eq!(rows[0].body_preview, "not-json");
+    }
 }

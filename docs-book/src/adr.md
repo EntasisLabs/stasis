@@ -5,7 +5,7 @@
 - Document Type: Architecture Standard
 - Audience: Engineer, Security, Architect
 - Stability: Stable
-- Last Verified: 2026-12-13
+- Last Verified: 2026-12-14
 - Verified Against:
   - docs/adr/README.md
   - docs/adr/ADR-0007-agent-platform-runtime-contracts.md
@@ -15,7 +15,8 @@
   - docs/adr/ADR-0011-typed-job-framework.md
   - docs/adr/ADR-0012-inbound-job-triggers.md
   - docs/adr/ADR-0013-receive-endpoints.md
-  - docs/adr/ADR-0014-durable-steps.md
+  - docs/adr/ADR-0014-http-receive-and-poison.md
+  - docs/adr/ADR-0015-durable-steps.md
   - docs/design/agent-platform-runtime-contracts-plan.md
   - docs/design/stasisd-declarative-engine-plan.md
   - docs/design/wasm-target-phase-plan.md
@@ -45,7 +46,8 @@ Track major architectural decisions with rationale, alternatives, and consequenc
 | ADR-0011 | Typed Job Framework | Accepted | 2026-09-22 |
 | ADR-0012 | Inbound Job Triggers | Accepted | 2026-09-22 |
 | ADR-0013 | Receive Endpoints and a Durable Inbox | Accepted | 2026-12-13 |
-| ADR-0014 | Durable Steps | Accepted | 2026-12-14 |
+| ADR-0014 | HTTP Receive, Poison Records, and Service Checks | Accepted | 2026-12-14 |
+| ADR-0015 | Durable Steps | Accepted | 2026-12-14 |
 
 ## Decision Dependency Diagram
 
@@ -77,11 +79,12 @@ flowchart TD
   A7 --> A12
   A11 --> A12
   A12 --> A13[ADR-0013 Receive Endpoints]
-  A11 --> A14[ADR-0014 Durable Steps]
-  A1 --> A14
+  A13 --> A14[ADR-0014 HTTP Receive and Poison]
+  A11 --> A15[ADR-0015 Durable Steps]
+  A1 --> A15
 ```
 
-## ADR-0014 Durable Steps
+## ADR-0015 Durable Steps
 
 - Status: Accepted
 - Context: `wait_for` re-runs the handler from the top. An enqueue idempotency key dedupes intake and does not protect a charge before the wait.
@@ -89,8 +92,18 @@ flowchart TD
 - Consequences:
   - Positive: a step survives a wait, a retry, and a restart.
   - Tradeoff: memoization is by name, not by command order. This is not Temporal's history replay.
-- Full ADR: [ADR-0014](../../docs/adr/ADR-0014-durable-steps.md)
+- Full ADR: [ADR-0015](../../docs/adr/ADR-0015-durable-steps.md)
 - Guide: [Execution model](./execution-model.md)
+
+## ADR-0014 HTTP Receive, Poison Records, and Service Checks
+
+- Status: Accepted
+- Context: HTTP receive was a reserved source. Poison lived only at the broker. A missing service failed the job at runtime.
+- Decision: `http_router` is the HTTP receiver. `serve_inbox` binds it when `listen` is set. `202` follows the inbox commit. Poison rows are durable and listed from the SDK and `GET /inspect/poison`. `requires::<T>()` fails `build` with every missing service.
+- Consequences:
+  - Positive: a webhook is durable before the client is told it was accepted, and poison is visible without the broker.
+  - Tradeoff: the HTTP idempotency key is the header. `401`/`400`/`413` are poison. `429` and `503` are not. Kafka stays reserved.
+- Full ADR: [ADR-0014](../../docs/adr/ADR-0014-http-receive-and-poison.md)
 
 ## ADR-0012 Inbound Job Triggers
 
@@ -99,7 +112,7 @@ flowchart TD
 - Decision: `accept_inbound_json` / `accept_inbound_job` enqueue from one canonical document. The listener supplies `InboundProtocol` (`HttpWebhook`, `Tcp`, `Kafka`, `RabbitMq`) and the kernel dedupes on `idempotency_key`. Listeners stay outside the kernel.
 - Consequences:
   - Positive: webhook, TCP, Kafka, and queue deliveries share enqueue and idempotency.
-  - Tradeoff: HTTP, Kafka, and TCP listeners stay outside the kernel. Receipt and job now commit together (ADR-0013).
+  - Tradeoff: Kafka and TCP listeners stay outside the kernel. HTTP receive is ADR-0014. Receipt and job commit together (ADR-0013).
 - Plan: [Inbound Job Triggers](../../docs/design/inbound-job-triggers.md)
 - Full ADR: [ADR-0012](../../docs/adr/ADR-0012-inbound-job-triggers.md)
 

@@ -102,6 +102,7 @@ pub fn router(state: DashboardState) -> Router {
         .route("/inspect/node/{id}", get(inspect_node))
         .route("/inspect/endpoint/{id}", get(inspect_endpoint))
         .route("/inspect/event/{id}", get(inspect_event))
+        .route("/inspect/poison", get(inspect_poison))
         .nest("/action", action_routes)
         .route("/assets/{name}", get(asset))
         .layer(middleware::from_fn(propagate_inbound_trace_context))
@@ -2622,6 +2623,50 @@ async fn view_section(
         }
         _ => Err((StatusCode::NOT_FOUND, format!("unknown section: {name}"))),
     }
+}
+
+async fn inspect_poison(
+    State(state): State<DashboardState>,
+) -> Result<Html<String>, (StatusCode, String)> {
+    let records = state
+        .service
+        .list_poison_records(100)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let mut html = String::from(
+        "<!doctype html><title>Poison</title><h1>Poison records</h1><table><tr><th>when</th><th>source</th><th>endpoint</th><th>reason</th><th>key</th><th>message</th><th>sha256</th><th>preview</th></tr>",
+    );
+    if records.is_empty() {
+        html.push_str("<tr><td colspan=\"8\">none</td></tr>");
+    }
+    for record in records {
+        html.push_str("<tr>");
+        for cell in [
+            record.recorded_at.to_rfc3339(),
+            record.source,
+            record.endpoint,
+            record.reason,
+            record.idempotency_key.unwrap_or_default(),
+            record.message_id.unwrap_or_default(),
+            record.body_sha256,
+            record.body_preview,
+        ] {
+            html.push_str("<td>");
+            html.push_str(&escape_html(&cell));
+            html.push_str("</td>");
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</table>");
+    Ok(Html(html))
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 async fn inspect_job(

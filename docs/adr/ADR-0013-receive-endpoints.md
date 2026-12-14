@@ -16,7 +16,7 @@
 
 ## Status
 
-Accepted
+Accepted. [ADR-0014](ADR-0014-http-receive-and-poison.md) supersedes the HTTP listener non-goal.
 
 ## Date
 
@@ -94,7 +94,7 @@ The RabbitMQ source, behind `transport-rabbitmq` and not on wasm32, follows the 
 
 ## Non-Goals
 
-1. No Kafka or HTTP listener in this change. The source types are the seam.
+1. No Kafka listener in this change. HTTP receive is specified by ADR-0014.
 2. No convention that invents an endpoint name from the message type.
 3. No middleware or policy pipeline.
 4. No derive macros for consumers.
@@ -112,7 +112,7 @@ The RabbitMQ source, behind `transport-rabbitmq` and not on wasm32, follows the 
 
 1. A receive source admits one message type. A queue with several message types needs several endpoints or a later type header.
 2. The listener queue replaces the job declaration's queue for admitted messages. `enqueue_job` does not.
-3. HTTP and Kafka still have no listener. Configuring one fails the build on purpose.
+3. Kafka still has no listener. Configuring it fails the build on purpose. HTTP receive is ADR-0014.
 4. Services are `Send + Sync` even on wasm32.
 
 ## Guardrails

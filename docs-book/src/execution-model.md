@@ -10,7 +10,7 @@
   - src/application/runtime/job_context.rs
   - src/domain/runtime/step.rs
   - src/application/runtime/store_runtime.rs
-  - docs/adr/ADR-0014-durable-steps.md
+  - docs/adr/ADR-0015-durable-steps.md
 
 ## What a handler re-runs
 

@@ -12,6 +12,7 @@ pub mod job_continuation;
 pub mod outbox;
 pub mod ownership_handoff;
 pub mod placement;
+pub mod poison;
 pub mod provenance;
 pub mod recurring;
 pub mod remote_job_envelope;
