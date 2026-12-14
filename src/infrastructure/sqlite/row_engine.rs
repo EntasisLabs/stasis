@@ -509,6 +509,62 @@ pub(crate) fn flush(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
     Ok(())
 }
 
+/// Insert a job and an optional outbox row through the same statement IO the
+/// runtime uses, so a caller-owned transaction can commit them with its own rows.
+pub(crate) fn enqueue_in(
+    io: &mut dyn SqlIo,
+    job: Job,
+    outbox: Option<OutboxEvent>,
+) -> Result<()> {
+    let mut snap = Snapshot::default();
+    load_job(io, &mut snap, &job.id)?;
+    load_epoch(io, &mut snap, &job.id)?;
+    if let Some(event) = &outbox {
+        load_event(io, &mut snap, &event.event_id)?;
+    }
+    let jobs = crate::application::runtime::in_memory_runtime::InMemoryJobStore {
+        state: std::sync::Arc::new(std::sync::RwLock::new(snap.state.clone())),
+        inbound: Default::default(),
+        clock: std::sync::Arc::new(crate::infrastructure::runtime::system_clock::SystemClock),
+    };
+    ready_store(crate::ports::outbound::runtime::job_store::JobStore::insert(
+        &jobs, job,
+    ))?;
+    if let Some(event) = outbox {
+        ready_store(
+            crate::ports::outbound::runtime::outbox_store::OutboxStore::insert(
+                &jobs.native_outbox_store(),
+                event,
+            ),
+        )?;
+    }
+    let state = jobs
+        .state
+        .read()
+        .map_err(|err| StasisError::PortFailure(err.to_string()))?
+        .clone();
+    flush(
+        io,
+        &WorkingSet {
+            before: snap,
+            state,
+            recurring: HashMap::new(),
+        },
+    )?;
+    raise_sequence_floor(io)?;
+    Ok(())
+}
+
+fn ready_store<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    let mut fut = std::pin::Pin::from(Box::new(fut));
+    match fut.as_mut().poll(&mut std::task::Context::from_waker(
+        std::task::Waker::noop(),
+    )) {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => Err(err("enqueue transition suspended")),
+    }
+}
+
 pub(crate) fn insert_fresh(
     io: &mut dyn SqlIo,
     state: &NativeState,

@@ -8,6 +8,8 @@ use crate::infrastructure::runtime::system_clock::SystemClock;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 
 use crate::domain::errors::{Result, StasisError};
+use crate::domain::runtime::job::Job;
+use crate::domain::runtime::outbox::OutboxEvent;
 
 use super::codec::{encode_time, sql_err};
 use super::executor::{
@@ -266,11 +268,60 @@ impl SqliteSession {
         ))
     }
 
+    /// Write `job` and `outbox` in the same transaction as `body`.
+    ///
+    /// `body` is the embedder's business write. An error from either side rolls
+    /// the job, the outbox row, and those business rows back together.
+    pub fn enqueue_with<T>(
+        &self,
+        job: Job,
+        outbox: Option<OutboxEvent>,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.with_tx(|tx| {
+            let value = body(tx)?;
+            enqueue_on(tx, job, outbox)?;
+            Ok(value)
+        })
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| sql_err("sqlite connection", "lock poisoned"))
     }
+}
+
+/// Insert `job` and an optional outbox row on a transaction the caller already
+/// opened. The schema must be this runtime's. Commit and rollback stay with
+/// the caller, so their business rows and the enqueue share one outcome.
+///
+/// SurrealDB's Rust client does not hand back a transaction object a second
+/// function can join, so this entry point is SQLite only.
+pub fn enqueue_on(
+    tx: &Transaction<'_>,
+    job: Job,
+    outbox: Option<OutboxEvent>,
+) -> Result<()> {
+    let mut io = TxIo { tx };
+    super::row_engine::enqueue_in(&mut io, job, outbox)
+}
+
+/// Open an immediate transaction on `conn`, enqueue, and commit.
+///
+/// Use [`enqueue_on`] when the caller already holds the transaction.
+pub fn enqueue_on_connection(
+    conn: &mut Connection,
+    job: Job,
+    outbox: Option<OutboxEvent>,
+) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| sql_err("begin sqlite transaction", err))?;
+    enqueue_on(&tx, job, outbox)?;
+    tx.commit()
+        .map_err(|err| sql_err("commit sqlite transaction", err))?;
+    Ok(())
 }
 
 /// Statement IO on an open rusqlite transaction. `Transaction` is not `Sync`,
