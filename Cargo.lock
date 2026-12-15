@@ -2281,7 +2281,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -3657,7 +3657,8 @@ dependencies = [
 [[package]]
 name = "grapheme-aot-container"
 version = "0.12.1"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01a960d4c638ce00ef756c9fa89a79c6018e3f6c2d8ca0ef83bd273c3c3a799a"
 dependencies = [
  "grapheme-artifact",
  "grapheme-stdlib",
@@ -3668,7 +3669,8 @@ dependencies = [
 [[package]]
 name = "grapheme-artifact"
 version = "0.6.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32ce02bb89f4a239ebe511d9cfa74d2e9c9732c48652f88a4df42c3a72136eb3"
 dependencies = [
  "hex",
  "serde",
@@ -3680,7 +3682,8 @@ dependencies = [
 [[package]]
 name = "grapheme-compiler"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74a4b8d45a6e2f7704f687268b55b83e41a22a131ecb1ab485c5cb2f6a14c075"
 dependencies = [
  "grapheme-aot-container",
  "grapheme-artifact",
@@ -3695,7 +3698,8 @@ dependencies = [
 [[package]]
 name = "grapheme-lsp"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12aa16ddc67faa61be8394afad11768d68c705ad4d3b74f24455959d85c90fe5"
 dependencies = [
  "grapheme-compiler",
  "grapheme-signatures",
@@ -3705,8 +3709,9 @@ dependencies = [
 
 [[package]]
 name = "grapheme-runtime"
-version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4c433380c9fc3f750f6a8975f485cbe74111bc7442ad3912a4b092dcc337769"
 dependencies = [
  "grapheme-aot-container",
  "grapheme-artifact",
@@ -3728,7 +3733,8 @@ dependencies = [
 [[package]]
 name = "grapheme-sdk"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a120a30b1e3835f67cae78d632f66afe86c08d2cf63055b7f9d72fdf11807c97"
 dependencies = [
  "grapheme-aot-container",
  "grapheme-artifact",
@@ -3745,12 +3751,14 @@ dependencies = [
 [[package]]
 name = "grapheme-signatures"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46eeca11a0ee76fbba1e323449146133a899ef4a000566ba1ff516800a54e232"
 
 [[package]]
 name = "grapheme-stdlib"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d74671acc1413d47a39011eae863966773e155329836c5853c6a1b0a79ed3b6"
 dependencies = [
  "csv",
  "ehttp",
@@ -3774,7 +3782,8 @@ dependencies = [
 [[package]]
 name = "grapheme-wasm"
 version = "0.12.0"
-source = "git+https://github.com/EntasisLabs/grapheme?branch=cursor%2Fwasmer-ruzstd-87ca#17a4b709877fc83f170bdec16b7265bd632dad36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c80335c2b1fee9e8cf972d6bbd5cf7c293539db33d764900f946e096840e9ce7"
 dependencies = [
  "grapheme-artifact",
  "grapheme-compiler",
@@ -5366,7 +5375,8 @@ dependencies = [
 [[package]]
 name = "locus-core-rs"
 version = "0.5.3"
-source = "git+https://github.com/EntasisLabs/locus?branch=cursor%2Frusqlite-libsqlite-87ca#1fb0a03f99ca90c3322c66b2b56ec0d8bd94e617"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c013c7be91f729eb3cb1156b497cef1a640afc149135c3dbf8062b75bb398bf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5401,8 +5411,9 @@ dependencies = [
 
 [[package]]
 name = "locus-sqlite-adapter"
-version = "0.1.0"
-source = "git+https://github.com/EntasisLabs/locus?branch=cursor%2Frusqlite-libsqlite-87ca#1fb0a03f99ca90c3322c66b2b56ec0d8bd94e617"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93a273430a05524b67635ae4f8221ae854c6a8de3ef38a55e697af0e3334a26f"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10083,6 +10094,7 @@ dependencies = [
  "getrandom 0.2.17",
  "grapheme-compiler",
  "grapheme-lsp",
+ "grapheme-runtime",
  "grapheme-sdk",
  "grapheme-wasm",
  "h2",

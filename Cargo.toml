@@ -138,6 +138,7 @@ grapheme = [
 	"dep:grapheme-sdk",
 	"dep:grapheme-compiler",
 	"dep:grapheme-wasm",
+	"dep:grapheme-runtime",
 	"portable-floors",
 ]
 grapheme-host = ["grapheme", "grapheme-sdk/host", "native-floors"]
@@ -210,6 +211,9 @@ cron = "0.12"
 grapheme-sdk = { version = "0.12.0", default-features = false, optional = true }
 grapheme-compiler = { version = "0.12.0", default-features = false, optional = true }
 grapheme-wasm = { version = "0.12.0", optional = true }
+# grapheme-sdk 0.12.0 allows grapheme-runtime ^0.12.0, which still includes
+# 0.12.0 (wasmer 7.2.1 / ruzstd 0.8.3). 0.12.1 requires wasmer ^7.4.
+grapheme-runtime = { version = "0.12.1", default-features = false, optional = true }
 grapheme-lsp = { version = "0.12.0", optional = true, default-features = false }
 futures-util = "0.3"
 lapin = { version = "2", optional = true }
@@ -227,10 +231,9 @@ opentelemetry-otlp = { version = "0.29", features = ["grpc-tonic", "metrics"], o
 # system), not `kv-indxdb`.
 surrealdb = { version = "=4.1.0", default-features = false, optional = true }
 surrealdb-types = { version = "=4.1.0", optional = true }
-# rusqlite 0.43 links libsqlite3-sys ^0.40 (RUSTSEC-2026-0459 is patched in
-# >=0.39). 0.44 requires ^0.41, which sqlx-sqlite 0.9.1 still rejects (<0.41).
-# Published locus-sqlite-adapter 0.1.0 still pins rusqlite 0.37, so the
-# workspace patch below builds the same 0.40 sqlite until that crate is published.
+# rusqlite 0.43 and locus-sqlite-adapter 0.1.1 both link libsqlite3-sys ^0.40
+# (RUSTSEC-2026-0459 is patched in >=0.39). 0.44 requires ^0.41, which
+# sqlx-sqlite 0.9.1 still rejects (<0.41).
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 # RUSTSEC-2026-0204. Transitive crossbeam still allows 0.9.18.
 # Enabled by `portable-floors` (surreal, grapheme), not the default kernel.
@@ -261,7 +264,7 @@ spin = { version = "0.9.9", optional = true }
 spin10 = { package = "spin", version = "0.10.1", optional = true }
 locus-surreal-adapter = { version = "0.2.0", optional = true, default-features = false, features = ["native"] }
 # rusqlite does not build for wasm32. The Durable Object path keeps SqlExecutor.
-locus-sqlite-adapter = { version = "0.1.0", optional = true }
+locus-sqlite-adapter = { version = "0.1.1", optional = true }
 # RUSTSEC-2026-0233/0234/0235. Activated with grapheme-full (wasmer / wasix).
 rkyv = { version = "0.8.17", default-features = false, optional = true }
 # enumset 1.1.11 and 1.1.12 are yanked.
@@ -291,27 +294,3 @@ required-features = ["sqlite"]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
-
-# Published crates still pin the vulnerable sqlite and wasmer lines.
-# These branches are the upgrades; drop each patch when that crate is published
-# and the dependency above can require it.
-# locus-sqlite-adapter 0.1.0 pins rusqlite 0.37. The branch uses rusqlite 0.43.
-# Its path dep on locus-core-rs is patched too, so the workspace does not link
-# a second 0.5.3 copy.
-# grapheme-runtime 0.12.0 pins wasmer 7.2.1 / wasmer-wasix 0.702.1 (object 0.39,
-# ruzstd 0.8.3). The branch uses wasmer 7.4.2 / wasmer-wasix 0.704.2, which
-# still declares rustc 1.95. wasmer 7.6.0 requires rustc 1.99.
-# Sibling Grapheme crates are patched from the same commit so path dependencies
-# do not sit beside the crates.io copies.
-[patch.crates-io]
-locus-core-rs = { git = "https://github.com/EntasisLabs/locus", branch = "cursor/rusqlite-libsqlite-87ca" }
-locus-sqlite-adapter = { git = "https://github.com/EntasisLabs/locus", branch = "cursor/rusqlite-libsqlite-87ca" }
-grapheme-aot-container = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-artifact = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-compiler = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-lsp = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-runtime = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-sdk = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-signatures = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-stdlib = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
-grapheme-wasm = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
