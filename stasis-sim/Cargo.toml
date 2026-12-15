@@ -19,7 +19,7 @@ sha2 = "0.10"
 tokio = { version = "1.54.1", features = ["macros", "rt"] }
 
 [dev-dependencies]
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [lints]
 workspace = true

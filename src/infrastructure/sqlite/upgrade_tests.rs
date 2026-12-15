@@ -431,11 +431,8 @@ fn seed_executor_v1(exec: &RusqliteExecutor) {
         ] {
             let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
             let columns = stmt.column_count();
-            let names: Vec<String> = stmt
-                .column_names()
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect();
+            // rusqlite 0.41+ returns an iterator here, not a slice.
+            let names: Vec<String> = stmt.column_names().map(|name| name.to_string()).collect();
             let rows = stmt
                 .query_map([], |row| {
                     let mut values = Vec::new();
