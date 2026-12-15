@@ -227,9 +227,11 @@ opentelemetry-otlp = { version = "0.29", features = ["grpc-tonic", "metrics"], o
 # system), not `kv-indxdb`.
 surrealdb = { version = "=4.1.0", default-features = false, optional = true }
 surrealdb-types = { version = "=4.1.0", optional = true }
-# rusqlite 0.37 (locus-sqlite-adapter 0.1.0) and grapheme 0.12.0's sqlx 0.9
-# both accept libsqlite3-sys 0.35, so one sqlite3 links without a vendor patch.
-rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+# rusqlite 0.43 links libsqlite3-sys ^0.40 (RUSTSEC-2026-0459 is patched in
+# >=0.39). 0.44 requires ^0.41, which sqlx-sqlite 0.9.1 still rejects (<0.41).
+# Published locus-sqlite-adapter 0.1.0 still pins rusqlite 0.37, so the
+# workspace patch below builds the same 0.40 sqlite until that crate is published.
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 # RUSTSEC-2026-0204. Transitive crossbeam still allows 0.9.18.
 # Enabled by `portable-floors` (surreal, grapheme), not the default kernel.
 crossbeam-epoch = { version = "0.9.20", optional = true }
@@ -289,3 +291,26 @@ required-features = ["sqlite"]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
+
+# Published crates still pin the vulnerable sqlite and wasmer lines.
+# These branches are the upgrades; drop each patch when that crate is published
+# and the dependency above can require it.
+# locus-sqlite-adapter 0.1.0 pins rusqlite 0.37. The branch uses rusqlite 0.43.
+# Its path dep on locus-core-rs is patched too, so the workspace does not link
+# a second 0.5.3 copy.
+# grapheme-runtime 0.12.0 pins wasmer 7.2.1 / wasmer-wasix 0.702.1 (object 0.39,
+# ruzstd 0.8.3). The branch uses wasmer 7.6.0 / wasmer-wasix 0.706.0.
+# Sibling Grapheme crates are patched from the same commit so path dependencies
+# do not sit beside the crates.io copies.
+[patch.crates-io]
+locus-core-rs = { git = "https://github.com/EntasisLabs/locus", branch = "cursor/rusqlite-libsqlite-87ca" }
+locus-sqlite-adapter = { git = "https://github.com/EntasisLabs/locus", branch = "cursor/rusqlite-libsqlite-87ca" }
+grapheme-aot-container = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-artifact = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-compiler = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-lsp = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-runtime = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-sdk = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-signatures = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-stdlib = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
+grapheme-wasm = { git = "https://github.com/EntasisLabs/grapheme", branch = "cursor/wasmer-ruzstd-87ca" }
