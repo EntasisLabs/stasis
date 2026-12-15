@@ -3,12 +3,29 @@ use chrono::{DateTime, Utc};
 use crate::domain::errors::Result;
 use crate::domain::runtime::job::{Job, JobState};
 use crate::domain::runtime::placement::WorkerCapabilities;
+use crate::domain::runtime::recurring::RecurringDefinition;
+use crate::ports::outbound::runtime::recurring_store::RecurringStore;
 
 use crate::ports::outbound::runtime::store_bounds::StoreBound;
 
 crate::async_store! {
 pub trait JobStore: StoreBound {
     async fn insert(&self, job: Job) -> Result<()>;
+    /// Publish a recurring root and advance cadence in one transaction against
+    /// the paired recurring store. Return false on a stale definition, without
+    /// inserting the job. There is intentionally no split-write fallback.
+    async fn commit_recurring(
+        &self,
+        _recurring: &dyn RecurringStore,
+        _expected: &RecurringDefinition,
+        _job: Job,
+        _tick: DateTime<Utc>,
+        _next: DateTime<Utc>,
+    ) -> Result<bool> {
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "atomic recurring commit unsupported".into(),
+        ))
+    }
     /// Retained receipts are independent of current job existence and incarnation.
     async fn pending_lifecycle(&self) -> Result<Vec<(String, crate::domain::runtime::execution::ExecutionReceipt)>> {
         Err(crate::domain::errors::StasisError::PortFailure("native lifecycle receipts unsupported".into()))

@@ -225,6 +225,43 @@ impl AtomicState {
             }),
         }
     }
+    pub fn commit_recurring(
+        &self,
+        recurring: &Self,
+        expected: &RecurringDefinition,
+        job: crate::domain::runtime::job::Job,
+        tick: chrono::DateTime<chrono::Utc>,
+        next: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        let same_database = match (&self.backend, &recurring.backend) {
+            (Backend::Executor(a), Backend::Executor(b)) => Arc::ptr_eq(a, b),
+            #[cfg(feature = "sqlite")]
+            (Backend::Native(a), Backend::Native(b)) => a.shares_connection(b),
+            #[cfg(feature = "sqlite")]
+            _ => false,
+        };
+        if !same_database {
+            return Err(err(
+                "atomic recurring commit requires paired stores on the same database",
+            ));
+        }
+        self.run(
+            Scope::RecurringCommit {
+                recurring_id: expected.id.clone(),
+                job_id: job.id.clone(),
+                idempotency_key: job.idempotency_key.clone(),
+            },
+            |v| {
+                let mut fresh = false;
+                let advanced = v.recurring.commit_occurrence(expected, tick, next, || {
+                    fresh = v.jobs.insert_absent_key(job)?;
+                    Ok(())
+                })?;
+                Ok(advanced && fresh)
+            },
+        )
+    }
+
     pub fn next_id(&self, prefix: &str) -> Result<String> {
         match &self.backend {
             Backend::Executor(executor) => {

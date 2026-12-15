@@ -898,76 +898,93 @@ where
         self.enforce_retention(self.clock.now()).await
     }
 
+    /// Coalesce due slots into one root per definition. The scheduler ID remains
+    /// for API compatibility; a snapshot compare-and-swap fences publication.
+    ///
+    /// The idempotency key is [`recurring_fire_key`]: `recurring:{id}:{next_run_at}`.
+    /// A root that was stored without its cadence update commits again as the
+    /// same key, so the cadence advances and no second job is inserted.
     pub async fn materialize_recurring(
         &self,
         now: DateTime<Utc>,
-        scheduler_id: &str,
+        _scheduler_id: &str,
     ) -> Result<usize> {
-        self.materialize_recurring_inner(now, scheduler_id, true)
-            .await
-    }
-
-    /// Lease due definitions and enqueue their fires, then return before the
-    /// schedule is saved.
-    ///
-    /// `lease_due` has already persisted the lease. A process that dies here
-    /// leaves `next_run_at` unchanged. The next materialize, after the lease
-    /// expires, enqueues the same [`recurring_fire_key`] and collapses to the
-    /// job stored on the first attempt. The sim crash fault calls this.
-    pub async fn enqueue_due_recurring_without_advancing(
-        &self,
-        now: DateTime<Utc>,
-        scheduler_id: &str,
-    ) -> Result<usize> {
-        self.materialize_recurring_inner(now, scheduler_id, false)
-            .await
-    }
-
-    async fn materialize_recurring_inner(
-        &self,
-        now: DateTime<Utc>,
-        scheduler_id: &str,
-        advance: bool,
-    ) -> Result<usize> {
-        let due = self
-            .recurring_store
-            .lease_due(now, scheduler_id, 30)
-            .await?;
-
+        let mut due = self.recurring_store.list_due(now).await?;
+        due.sort_by(|left, right| left.id.cmp(&right.id));
         let mut produced = 0usize;
+        let mut unresolved = Vec::new();
 
-        for mut definition in due {
-            if !definition.enabled {
+        for definition in due {
+            // Only the split-write scheduler persists leases. With a legacy
+            // lease we cannot tell whether its slot was already published.
+            if definition.lease_owner.is_some() || definition.lease_expires_at.is_some() {
+                unresolved.push(definition.id);
                 continue;
             }
-
-            let inserted = self.enqueue_recurring_fire(&definition, now).await?;
-            if inserted {
+            let next = definition.compute_next_run_at(now)?;
+            let id = self
+                .id_generator
+                .allocate(&definition.id)
+                .await?
+                .to_string();
+            let job = self.recurring_fire_job(&definition, &id, now);
+            if self
+                .job_store
+                .commit_recurring(
+                    &self.recurring_store,
+                    &definition,
+                    job.into_job(),
+                    now,
+                    next,
+                )
+                .await?
+            {
                 produced += 1;
             }
-            if !advance {
-                continue;
-            }
-
-            definition.last_run_at = Some(now);
-            definition.next_run_at = definition.compute_next_run_at(now)?;
-            definition.lease_owner = None;
-            definition.lease_expires_at = None;
-            self.recurring_store.save(definition).await?;
         }
 
+        if !unresolved.is_empty() {
+            return Err(StasisError::PortFailure(format!(
+                "unresolved legacy lease on recurring definitions [{}]; reconcile pending slots before resuming their scheduling",
+                unresolved.join(", "),
+            )));
+        }
         Ok(produced)
     }
 
-    async fn enqueue_recurring_fire(
+    /// Publish due fires and return before the cadence commit.
+    ///
+    /// The sim crash fault calls this. It does not take a scheduler lease:
+    /// a leftover lease is an unresolved legacy slot, and materialize will not
+    /// guess at it. The next [`Self::materialize_recurring`] sees the same
+    /// [`recurring_fire_key`], advances the cadence, and does not insert again.
+    pub async fn enqueue_due_recurring_without_advancing(
+        &self,
+        now: DateTime<Utc>,
+        _scheduler_id: &str,
+    ) -> Result<usize> {
+        let mut due = self.recurring_store.list_due(now).await?;
+        due.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut produced = 0usize;
+        for definition in due {
+            if definition.lease_owner.is_some() || definition.lease_expires_at.is_some() {
+                continue;
+            }
+            if self.enqueue_recurring_fire(&definition, now).await? {
+                produced += 1;
+            }
+        }
+        Ok(produced)
+    }
+
+    fn recurring_fire_job(
         &self,
         definition: &RecurringDefinition,
+        id: &str,
         now: DateTime<Utc>,
-    ) -> Result<bool> {
-        let id = self.id_generator.allocate(&definition.id).await?;
-        let scheduled_at = now + Duration::seconds(definition.jitter_seconds.max(0));
-        let job = NewJob {
-            id: id.clone(),
+    ) -> NewJob {
+        NewJob {
+            id: id.to_string(),
             queue: definition.queue.clone(),
             job_type: definition.job_type.clone(),
             payload_ref: definition.payload_template_ref.clone(),
@@ -981,9 +998,18 @@ where
                 definition.payload_template_ref.clone(),
             )),
             placement: crate::domain::runtime::placement::PlacementConstraints::default(),
-            scheduled_at,
+            scheduled_at: now + Duration::seconds(definition.jitter_seconds.max(0)),
             backoff_policy: Default::default(),
-        };
+        }
+    }
+
+    async fn enqueue_recurring_fire(
+        &self,
+        definition: &RecurringDefinition,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let id = self.id_generator.allocate(&definition.id).await?;
+        let job = self.recurring_fire_job(definition, &id, now);
         let stored = self
             .job_store
             .insert_if_new_idempotency_key(job.into_job())

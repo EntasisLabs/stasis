@@ -29,9 +29,17 @@ use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{BackoffPolicy, Job, JobState};
 use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
+use crate::domain::runtime::recurring::RecurringDefinition;
+use crate::infrastructure::runtime::surreal_recurring_store::{
+    RecurringRecord, SurrealRecurringStore,
+};
 use crate::infrastructure::runtime::system_clock::SystemClock;
 use crate::ports::outbound::runtime::clock::Clock;
-use crate::ports::outbound::runtime::job_store::JobStore;
+use crate::ports::outbound::runtime::{job_store::JobStore, recurring_store::RecurringStore};
+
+const INSERT_JOB: &str = "LET $generation = UPSERT type::record($generation_table,$id) SET epoch = (epoch ?? 0) + 1 RETURN AFTER;
+CREATE type::record($table, $id) CONTENT $data;
+UPDATE type::record($table,$id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false;";
 
 #[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
 struct BackoffPolicyRecord {
@@ -82,6 +90,17 @@ impl SurrealJobStore {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    fn new_job_record(mut job: Job) -> Result<JobRecord> {
+        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+            return Err(Self::port_err(
+                "insert",
+                "requires a new enqueued job without terminal output",
+            ));
+        }
+        job.normalize_new()?;
+        Ok(job.into())
     }
 
     pub fn db(&self) -> Surreal<Any> {
@@ -294,18 +313,11 @@ impl JobStore for SurrealJobStore {
     async fn mark_lifecycle_delivered(&self, key: &str, digest: &str) -> Result<()> {
         SurrealJobStore::mark_lifecycle_delivered(self, key, digest).await
     }
-    async fn insert(&self, mut job: Job) -> Result<()> {
-        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
-            return Err(Self::port_err(
-                "insert",
-                "requires a new enqueued job without terminal output",
-            ));
-        }
-        job.normalize_new()?;
+    async fn insert(&self, job: Job) -> Result<()> {
+        let record = Self::new_job_record(job)?;
         self.initialize_execution_schema().await?;
-        let record: JobRecord = job.into();
         self.db
-            .query("BEGIN TRANSACTION; LET $generation = UPSERT type::record($generation_table,$id) SET epoch = (epoch ?? 0) + 1 RETURN AFTER; CREATE type::record($table, $id) CONTENT $data; UPDATE type::record($table,$id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false; COMMIT TRANSACTION;")
+            .query(format!("BEGIN TRANSACTION; {INSERT_JOB} COMMIT TRANSACTION;"))
             .bind(("generation_table", format!("{}_execution_generation", self.table)))
             .bind(("table", self.table.clone()))
             .bind(("id", record.job_id.clone()))
@@ -316,6 +328,66 @@ impl JobStore for SurrealJobStore {
             .map_err(|e| Self::port_err("insert job", e))?;
 
         Ok(())
+    }
+
+    async fn commit_recurring(
+        &self,
+        recurring: &dyn RecurringStore,
+        expected: &RecurringDefinition,
+        job: Job,
+        tick: DateTime<Utc>,
+        next: DateTime<Utc>,
+    ) -> Result<bool> {
+        let recurring = (recurring as &dyn std::any::Any)
+            .downcast_ref::<SurrealRecurringStore>()
+            .ok_or_else(|| Self::port_err("recurring commit", "incompatible recurring store"))?;
+        if !expected.is_due(tick) || expected.lease_owner.is_some() || expected.lease_expires_at.is_some() {
+            return Ok(false);
+        }
+        let fire_key = job.idempotency_key.clone();
+        let record = Self::new_job_record(job)?;
+        self.initialize_execution_schema().await?;
+        // The stores in a runtime are paired on the same namespace/database.
+        // Publish on the job store's session in one database transaction.
+        // An existing fire key still advances cadence and does not insert again.
+        let mut response = self.db.query(format!(r#"
+BEGIN TRANSACTION;
+LET $same = SELECT * FROM type::table($table) WHERE idempotency_key = $fire_key LIMIT 1;
+LET $fresh = array::len($same) = 0;
+LET $changed = UPDATE type::record($recurring_table, $recurring_id)
+    SET last_run_at = $tick, next_run_at = $next
+    WHERE enabled = true AND next_run_at = $expected.next_run_at AND next_run_at <= $tick
+      AND queue = $expected.queue AND job_type = $expected.job_type
+      AND payload_template_ref = $expected.payload_template_ref
+      AND cron_expr = $expected.cron_expr AND timezone = $expected.timezone
+      AND jitter_seconds = $expected.jitter_seconds AND max_attempts = $expected.max_attempts
+      AND (last_run_at ?? NONE) = ($expected.last_run_at ?? NONE)
+      AND (lease_owner ?? NONE) = NONE AND (lease_expires_at ?? NONE) = NONE
+    RETURN AFTER;
+LET $committed = array::len($changed) > 0;
+IF $committed AND $fresh {{ {INSERT_JOB} }};
+RETURN IF $committed AND $fresh {{ 'committed' }} ELSE IF $committed {{ 'collapsed' }} ELSE {{ 'stale' }};
+COMMIT TRANSACTION;
+"#))
+            .bind(("table", self.table.clone()))
+            .bind(("generation_table", format!("{}_execution_generation", self.table)))
+            .bind(("id", record.job_id.clone()))
+            .bind(("data", record))
+            .bind(("fire_key", fire_key))
+            .bind(("recurring_table", recurring.table.clone()))
+            .bind(("recurring_id", expected.id.clone()))
+            .bind(("expected", RecurringRecord::from(expected.clone())))
+            .bind(("tick", tick)).bind(("next", next))
+            .await.map_err(|e| Self::port_err("recurring commit", e))?
+            .check().map_err(|e| Self::port_err("recurring commit", e))?;
+        for index in 0..response.num_statements() {
+            match response.take::<Option<String>>(index).ok().flatten().as_deref() {
+                Some("committed") => return Ok(true),
+                Some("collapsed") | Some("stale") => return Ok(false),
+                _ => {}
+            }
+        }
+        Err(Self::port_err("recurring commit", "missing decision"))
     }
 
     async fn save(&self, mut job: Job) -> Result<()> {
@@ -1386,8 +1458,7 @@ COMMIT TRANSACTION;
             base,
             outcome.clone(),
             self.clock.now(),
-            self.backoff_seed
-                .load(std::sync::atomic::Ordering::Relaxed),
+            self.backoff_seed.load(std::sync::atomic::Ordering::Relaxed),
         );
         let key = format!("{}:execution:{}", snapshot.id, grant.epoch);
         let receipt = ReceiptRecord::from_receipt(&key, &p.receipt)?;

@@ -1042,7 +1042,7 @@ impl World {
         vec![world]
     }
 
-    /// The fire is stored. The schedule lease is held and `next_run_at` is not moved.
+    /// The fire is stored. `next_run_at` is not moved, and no scheduler lease is taken.
     fn crash_after_recurring_enqueue(&self) -> Vec<World> {
         let mut world = self.clone();
         let now = world.now;
@@ -1075,10 +1075,6 @@ impl World {
                         max_delay: defaults.max_delay_seconds,
                     },
                 ));
-            }
-            if let Some(row) = world.recurring.get_mut(&id) {
-                row.lease_owner = Some("sim-scheduler".into());
-                row.lease_expires_at = Some(now + Duration::seconds(DEFAULT_JOB_LEASE_SECONDS));
             }
         }
         vec![world]
