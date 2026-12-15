@@ -10073,7 +10073,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-rs"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -10135,7 +10135,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-rs-macros"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "proc-macro2",
@@ -10165,7 +10165,7 @@ dependencies = [
 
 [[package]]
 name = "stasis-wasm"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "chrono",
