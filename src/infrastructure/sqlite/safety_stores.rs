@@ -42,6 +42,11 @@ impl ExecutorJobStore {
 }
 crate::async_store! { impl JobStore for ExecutorJobStore {
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
+async fn commit_recurring(&self, recurring: &dyn RecurringStore, expected: &RecurringDefinition, job: Job, tick: DateTime<Utc>, next: DateTime<Utc>) -> Result<bool> {
+    let recurring = (recurring as &dyn std::any::Any).downcast_ref::<ExecutorRecurringStore>()
+        .ok_or_else(|| crate::domain::errors::StasisError::PortFailure("incompatible recurring store for SQLite commit".into()))?;
+    self.state.commit_recurring(&recurring.state, expected, job, tick, next)
+}
 async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn admit_inbound(&self, receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt, job: Job) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> { self.state.admit_inbound(receipt, job) }
 async fn pending_lifecycle(&self) -> Result<Vec<(String, crate::domain::runtime::execution::ExecutionReceipt)>> { self.state.run(Scope::LifecyclePending, |v| ready(JobStore::pending_lifecycle(&v.jobs))) }
@@ -168,6 +173,11 @@ impl SqliteJobStore {
 #[cfg(feature = "sqlite")]
 crate::async_store! { impl JobStore for SqliteJobStore {
 async fn insert(&self, job: Job) -> Result<()> { self.state.run(Scope::Job(job.id.clone()), |v| ready(JobStore::insert(&v.jobs, job))) }
+async fn commit_recurring(&self, recurring: &dyn RecurringStore, expected: &RecurringDefinition, job: Job, tick: DateTime<Utc>, next: DateTime<Utc>) -> Result<bool> {
+    let recurring = (recurring as &dyn std::any::Any).downcast_ref::<SqliteRecurringStore>()
+        .ok_or_else(|| crate::domain::errors::StasisError::PortFailure("incompatible recurring store for SQLite commit".into()))?;
+    self.state.commit_recurring(&recurring.state, expected, job, tick, next)
+}
 async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> { self.state.run(Scope::Idempotency(job.idempotency_key.clone()), |v| ready(JobStore::insert_if_new_idempotency_key(&v.jobs, job))) }
 async fn admit_inbound(&self, receipt: crate::domain::runtime::inbound_trigger::InboundTriggerReceipt, job: Job) -> Result<crate::domain::runtime::inbound_trigger::InboundAccept> { self.state.admit_inbound(receipt, job) }
 async fn pending_lifecycle(&self) -> Result<Vec<(String, crate::domain::runtime::execution::ExecutionReceipt)>> { self.state.run(Scope::LifecyclePending, |v| ready(JobStore::pending_lifecycle(&v.jobs))) }
@@ -564,6 +574,9 @@ async fn lease_due(
         scheduler_id: &str,
         lease_seconds: i64,
     ) -> Result<Vec<RecurringDefinition>> { self.state.run(Scope::RecurringDue { now_ns: encode_time(now) }, |v| ready(RecurringStore::lease_due(&v.recurring, now, scheduler_id, lease_seconds))) }
+async fn list_due(&self, now: DateTime<Utc>) -> Result<Vec<RecurringDefinition>> {
+    self.state.run(Scope::RecurringDue { now_ns: encode_time(now) }, |v| ready(RecurringStore::list(&v.recurring)))
+}
 async fn list(&self) -> Result<Vec<RecurringDefinition>> { self.state.run(Scope::RecurringAll, |v| ready(RecurringStore::list(&v.recurring))) }
 } }
 #[cfg(feature = "sqlite")]
@@ -593,5 +606,8 @@ async fn lease_due(
         scheduler_id: &str,
         lease_seconds: i64,
     ) -> Result<Vec<RecurringDefinition>> { self.state.run(Scope::RecurringDue { now_ns: encode_time(now) }, |v| ready(RecurringStore::lease_due(&v.recurring, now, scheduler_id, lease_seconds))) }
+async fn list_due(&self, now: DateTime<Utc>) -> Result<Vec<RecurringDefinition>> {
+    self.state.run(Scope::RecurringDue { now_ns: encode_time(now) }, |v| ready(RecurringStore::list(&v.recurring)))
+}
 async fn list(&self) -> Result<Vec<RecurringDefinition>> { self.state.run(Scope::RecurringAll, |v| ready(RecurringStore::list(&v.recurring))) }
 } }

@@ -10,7 +10,7 @@ use crate::ports::outbound::runtime::recurring_store::RecurringStore;
 #[derive(Clone)]
 pub struct SurrealRecurringStore {
     db: Surreal<Any>,
-    table: String,
+    pub(super) table: String,
 }
 
 impl SurrealRecurringStore {
@@ -34,7 +34,7 @@ impl SurrealRecurringStore {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, SurrealValue)]
-struct RecurringRecord {
+pub(super) struct RecurringRecord {
     recurring_id: String,
     queue: String,
     job_type: String,
@@ -100,7 +100,8 @@ impl RecurringStore for SurrealRecurringStore {
             .bind(("id", record.recurring_id.clone()))
             .bind(("data", record))
             .await
-            .map_err(|e| Self::port_err("insert recurring definition", e))?;
+            .map_err(|e| Self::port_err("insert recurring definition", e))?
+            .check().map_err(|e| Self::port_err("insert recurring definition", e))?;
 
         Ok(())
     }
@@ -108,12 +109,19 @@ impl RecurringStore for SurrealRecurringStore {
     async fn save(&self, definition: RecurringDefinition) -> Result<()> {
         let record: RecurringRecord = definition.into();
         self.db
-            .query("UPSERT type::record($table, $id) CONTENT $data")
+            .query("BEGIN TRANSACTION;
+                LET $current = SELECT * FROM ONLY type::record($table, $id);
+                IF ($current.last_run_at ?? NONE) != NONE AND (($data.last_run_at ?? NONE) = NONE OR $current.last_run_at > $data.last_run_at) {
+                    THROW 'stale recurring save; reload the definition before changing it';
+                };
+                UPSERT type::record($table, $id) CONTENT $data;
+                COMMIT TRANSACTION;")
             .bind(("table", self.table.clone()))
             .bind(("id", record.recurring_id.clone()))
             .bind(("data", record))
             .await
-            .map_err(|e| Self::port_err("save recurring definition", e))?;
+            .map_err(|e| Self::port_err("save recurring definition", e))?
+            .check().map_err(|e| Self::port_err("save recurring definition", e))?;
 
         Ok(())
     }
