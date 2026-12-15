@@ -70,6 +70,7 @@ pub struct SurrealJobStore {
     db: Surreal<Any>,
     table: String,
     clock: Arc<dyn Clock>,
+    backoff_seed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SurrealJobStore {
@@ -82,6 +83,7 @@ impl SurrealJobStore {
             db,
             table: table.into(),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -301,6 +303,10 @@ impl TryFrom<JobRecord> for Job {
 
 crate::async_store! {
 impl JobStore for SurrealJobStore {
+    fn set_backoff_seed(&self, seed: u64) {
+        self.backoff_seed
+            .store(seed, std::sync::atomic::Ordering::Relaxed);
+    }
     async fn pending_lifecycle(&self) -> Result<Vec<(String, ExecutionReceipt)>> {
         SurrealJobStore::pending_lifecycle(self).await
     }
@@ -338,12 +344,16 @@ impl JobStore for SurrealJobStore {
         if !expected.is_due(tick) || expected.lease_owner.is_some() || expected.lease_expires_at.is_some() {
             return Ok(false);
         }
+        let fire_key = job.idempotency_key.clone();
         let record = Self::new_job_record(job)?;
         self.initialize_execution_schema().await?;
         // The stores in a runtime are paired on the same namespace/database.
         // Publish on the job store's session in one database transaction.
+        // An existing fire key still advances cadence and does not insert again.
         let mut response = self.db.query(format!(r#"
 BEGIN TRANSACTION;
+LET $same = SELECT * FROM type::table($table) WHERE idempotency_key = $fire_key LIMIT 1;
+LET $fresh = array::len($same) = 0;
 LET $changed = UPDATE type::record($recurring_table, $recurring_id)
     SET last_run_at = $tick, next_run_at = $next
     WHERE enabled = true AND next_run_at = $expected.next_run_at AND next_run_at <= $tick
@@ -355,14 +365,15 @@ LET $changed = UPDATE type::record($recurring_table, $recurring_id)
       AND (lease_owner ?? NONE) = NONE AND (lease_expires_at ?? NONE) = NONE
     RETURN AFTER;
 LET $committed = array::len($changed) > 0;
-IF $committed {{ {INSERT_JOB} }};
-RETURN IF $committed {{ 'committed' }} ELSE {{ 'stale' }};
+IF $committed AND $fresh {{ {INSERT_JOB} }};
+RETURN IF $committed AND $fresh {{ 'committed' }} ELSE IF $committed {{ 'collapsed' }} ELSE {{ 'stale' }};
 COMMIT TRANSACTION;
 "#))
             .bind(("table", self.table.clone()))
             .bind(("generation_table", format!("{}_execution_generation", self.table)))
             .bind(("id", record.job_id.clone()))
             .bind(("data", record))
+            .bind(("fire_key", fire_key))
             .bind(("recurring_table", recurring.table.clone()))
             .bind(("recurring_id", expected.id.clone()))
             .bind(("expected", RecurringRecord::from(expected.clone())))
@@ -372,7 +383,7 @@ COMMIT TRANSACTION;
         for index in 0..response.num_statements() {
             match response.take::<Option<String>>(index).ok().flatten().as_deref() {
                 Some("committed") => return Ok(true),
-                Some("stale") => return Ok(false),
+                Some("collapsed") | Some("stale") => return Ok(false),
                 _ => {}
             }
         }
@@ -1443,7 +1454,12 @@ COMMIT TRANSACTION;
             .as_ref()
             .filter(|_| canonical_base_valid)
             .unwrap_or(snapshot);
-        let p = publication(base, outcome.clone(), self.clock.now());
+        let p = publication(
+            base,
+            outcome.clone(),
+            self.clock.now(),
+            self.backoff_seed.load(std::sync::atomic::Ordering::Relaxed),
+        );
         let key = format!("{}:execution:{}", snapshot.id, grant.epoch);
         let receipt = ReceiptRecord::from_receipt(&key, &p.receipt)?;
         let response = self

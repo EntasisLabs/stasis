@@ -85,7 +85,7 @@ async fn cadence_failure_reopens_with_one_root_and_distinct_following_occurrence
     assert_eq!(first.scheduled_at, at(91) + Duration::seconds(5));
     assert_eq!(
         first.idempotency_key,
-        format!("recurring:minute:{}", at(91).timestamp())
+        format!("recurring:minute:{}", at(60).timestamp())
     );
     assert_eq!(rt.materialize_recurring(at(119), "a").await.unwrap(), 0);
     assert_eq!(rt.materialize_recurring(at(120), "a").await.unwrap(), 1);
@@ -441,7 +441,7 @@ async fn surrealkv_rolls_back_cadence_on_insert_error_and_reopens() {
         .await
         .unwrap();
     assert_eq!(roots.len(), 3);
-    for tick in [91, 120] {
+    for tick in [60, 120] {
         assert_eq!(
             roots
                 .iter()

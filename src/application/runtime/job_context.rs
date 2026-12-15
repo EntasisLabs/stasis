@@ -289,6 +289,9 @@ impl JobContext {
                     published_at: None,
                     next_attempt_at: None,
                     last_publish_error: None,
+                    claimed_by: None,
+                    claim_expires_at: None,
+                    claim_token: 0,
                     event: RuntimeEvent {
                         event_type: RuntimeEventType::JobPublished,
                         job_id: self.job_id.clone(),

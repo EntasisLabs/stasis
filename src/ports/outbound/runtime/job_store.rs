@@ -353,6 +353,9 @@ pub trait JobStore: StoreBound {
             "atomic inbound admit is not implemented for this job store".into(),
         ))
     }
+
+    /// Seed for full-jitter retry delays. The default seed is 0.
+    fn set_backoff_seed(&self, _seed: u64) {}
 }
 
 }

@@ -145,7 +145,7 @@ For each due definition with `enabled: true`:
    - `queue` from the definition
    - `payload_ref` = `payload_template_ref`
    - `max_attempts` from the definition
-   - `idempotency_key` = `recurring:{id}:{unix_timestamp}` — the timestamp remains the publication tick, not the cron slot
+   - `idempotency_key` = `recurring:{id}:{next_run_at}` — the timestamp is the scheduled fire, not the wake-up time. A root stored without its cadence update is the same key, so the next commit advances cadence and does not insert a second job
    - `scheduled_at` = `now + jitter_seconds`
 2. The store compares the snapshot to the current enabled definition. If the cadence or configuration changed, the stale candidate publishes nothing.
 3. The root and the cadence update commit together. `last_run_at` is set to `now`, and `next_run_at` is computed from `now`. Missed slots coalesce into one root rather than replaying each slot. If the outcome of a commit is unknown, tick again: the persisted cadence determines what is still due.

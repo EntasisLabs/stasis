@@ -22,6 +22,15 @@ pub struct RecurringDefinition {
     pub lease_expires_at: Option<DateTime<Utc>>,
 }
 
+/// Idempotency key for one scheduled fire.
+///
+/// The stamp is the schedule's `next_run_at`, not the time the scheduler woke
+/// up. A crash after the enqueue and before the schedule advances redelivers
+/// the same key, so the second insert collapses to the job already stored.
+pub fn recurring_fire_key(id: &str, fire_at: DateTime<Utc>) -> String {
+    format!("recurring:{id}:{}", fire_at.timestamp())
+}
+
 impl RecurringDefinition {
     pub(crate) fn is_due(&self, now: DateTime<Utc>) -> bool {
         self.enabled

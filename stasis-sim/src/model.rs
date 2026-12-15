@@ -27,7 +27,7 @@ use cron::Schedule;
 use stasis::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS;
 use stasis::application::runtime::store_runtime::StoreRuntime;
 use stasis::domain::runtime::job::{BackoffPolicy, Job, JobState};
-use stasis::domain::runtime::recurring::RecurringDefinition;
+use stasis::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
 use stasis::domain::runtime::resource_lease::{FencingToken, ResourceKey};
 use stasis::ports::outbound::runtime::job_store::JobStore;
 use stasis::ports::outbound::runtime::recurring_store::RecurringStore;
@@ -687,6 +687,8 @@ struct SLease {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct World {
     now: DateTime<Utc>,
+    /// Split of the sim seed. Full jitter is a function of this and the attempt.
+    seed: u64,
     jobs: BTreeMap<String, SJob>,
     /// Survives delete. Insertion and acquisition both draw it. See [`OPEN_QUESTIONS`].
     generations: BTreeMap<String, u64>,
@@ -740,6 +742,7 @@ impl World {
         );
         Self {
             now,
+            seed: crate::rng::split(seed, "backoff"),
             jobs: BTreeMap::new(),
             generations: BTreeMap::new(),
             leases: BTreeMap::new(),
@@ -893,6 +896,9 @@ impl World {
         if faults.crash_after_lease {
             out.extend(self.crash(op, handler));
         }
+        if faults.crash_after_recurring_enqueue {
+            out.extend(self.crash_after_recurring_enqueue());
+        }
         if faults.step_commit_lost {
             out.extend(self.lost_step_commit(op, handler));
         }
@@ -1031,6 +1037,44 @@ impl World {
                 rec.lease_owner = Some("sim-scheduler".into());
                 rec.lease_expires_at =
                     Some(world.now + Duration::seconds(DEFAULT_JOB_LEASE_SECONDS));
+            }
+        }
+        vec![world]
+    }
+
+    /// The fire is stored. `next_run_at` is not moved, and no scheduler lease is taken.
+    fn crash_after_recurring_enqueue(&self) -> Vec<World> {
+        let mut world = self.clone();
+        let now = world.now;
+        let mut due: Vec<String> = world
+            .recurring
+            .values()
+            .filter(|rec| rec.enabled && rec.next_run_at <= now && lease_free(rec, now))
+            .map(|rec| rec.id.clone())
+            .collect();
+        due.sort();
+        for id in due {
+            let Some(rec) = world.recurring.get(&id).cloned() else {
+                continue;
+            };
+            let seq = world.next_seq;
+            world.next_seq = world.next_seq.saturating_add(1);
+            let job_id = format!("{}-{seq}", rec.id);
+            let key = recurring_fire_key(&rec.id, rec.next_run_at);
+            if !world.jobs.contains_key(&job_id) && !world.keys.contains_key(&key) {
+                let defaults = BackoffPolicy::default();
+                world.insert(SJob::fresh(
+                    job_id,
+                    rec.queue.clone(),
+                    key,
+                    now + Duration::seconds(rec.jitter.max(0)),
+                    JobShape {
+                        priority: 100,
+                        max_attempts: rec.max_attempts,
+                        base_delay: defaults.base_delay_seconds,
+                        max_delay: defaults.max_delay_seconds,
+                    },
+                ));
             }
         }
         vec![world]
@@ -1179,6 +1223,7 @@ impl World {
     fn recover_all(&self) -> World {
         let mut world = self.clone();
         let now = world.now;
+        let seed = world.seed;
         let mut ids: Vec<String> = world
             .jobs
             .iter()
@@ -1191,7 +1236,7 @@ impl World {
         ids.sort();
         for id in ids {
             if let Some(job) = world.jobs.get_mut(&id) {
-                publish(job, Finish::Retry, now, None);
+                publish(job, Finish::Retry, now, None, seed);
             }
         }
         world
@@ -1214,6 +1259,7 @@ impl World {
             let seq = world.next_seq;
             world.next_seq = world.next_seq.saturating_add(1);
             let job_id = format!("{}-{seq}", rec.id);
+            let key = recurring_fire_key(&rec.id, rec.next_run_at);
             if world.jobs.contains_key(&job_id) {
                 if let Some(row) = world.recurring.get_mut(&id) {
                     row.lease_owner = Some("sim-scheduler".into());
@@ -1222,18 +1268,20 @@ impl World {
                 return vec![world];
             }
             let defaults = BackoffPolicy::default();
-            world.insert(SJob::fresh(
-                job_id,
-                rec.queue.clone(),
-                format!("recurring:{}:{}", rec.id, now.timestamp()),
-                now + Duration::seconds(rec.jitter.max(0)),
-                JobShape {
-                    priority: 100,
-                    max_attempts: rec.max_attempts,
-                    base_delay: defaults.base_delay_seconds,
-                    max_delay: defaults.max_delay_seconds,
-                },
-            ));
+            if !world.keys.contains_key(&key) {
+                world.insert(SJob::fresh(
+                    job_id,
+                    rec.queue.clone(),
+                    key,
+                    now + Duration::seconds(rec.jitter.max(0)),
+                    JobShape {
+                        priority: 100,
+                        max_attempts: rec.max_attempts,
+                        base_delay: defaults.base_delay_seconds,
+                        max_delay: defaults.max_delay_seconds,
+                    },
+                ));
+            }
             let next = match next_cron(&rec.cron, &rec.timezone, now) {
                 Ok(next) => next,
                 Err(_) => {
@@ -1422,11 +1470,12 @@ fn complete(
 ) -> World {
     let mut world = world.clone();
     let now = world.now;
+    let seed = world.seed;
     let generation = draw(&mut world.generations, id);
     if let Some(job) = world.jobs.get_mut(id) {
         acquire(job, generation, worker, now);
         mark_running(job);
-        publish(job, finish, now, defer_at);
+        publish(job, finish, now, defer_at, seed);
     }
     if matches!(finish, Finish::Success) {
         drop_steps(&mut world, id);
@@ -1456,7 +1505,13 @@ fn mark_running(job: &mut SJob) {
     job.state = JobState::Running;
 }
 
-fn publish(job: &mut SJob, finish: Finish, now: DateTime<Utc>, defer_at: Option<DateTime<Utc>>) {
+fn publish(
+    job: &mut SJob,
+    finish: Finish,
+    now: DateTime<Utc>,
+    defer_at: Option<DateTime<Utc>>,
+    seed: u64,
+) {
     let wake = job.wakeup_pending;
     job.wakeup_pending = false;
     match finish {
@@ -1464,7 +1519,7 @@ fn publish(job: &mut SJob, finish: Finish, now: DateTime<Utc>, defer_at: Option<
             job.state = JobState::Succeeded;
             job.finished = true;
         }
-        Finish::Retry => retry_account(job, now),
+        Finish::Retry => retry_account(job, now, seed),
         Finish::Fatal => {
             job.attempts = job.attempts.saturating_add(1);
             job.state = JobState::DeadLetter;
@@ -1481,7 +1536,7 @@ fn publish(job: &mut SJob, finish: Finish, now: DateTime<Utc>, defer_at: Option<
     job.lease_expires_at = None;
 }
 
-fn retry_account(job: &mut SJob, now: DateTime<Utc>) {
+fn retry_account(job: &mut SJob, now: DateTime<Utc>, seed: u64) {
     job.attempts = job.attempts.saturating_add(1);
     if job.attempts >= job.max_attempts {
         job.state = JobState::DeadLetter;
@@ -1489,16 +1544,18 @@ fn retry_account(job: &mut SJob, now: DateTime<Utc>) {
     } else {
         job.state = JobState::Enqueued;
         job.finished = false;
-        job.scheduled_at = now + Duration::seconds(backoff_delay(job));
+        job.scheduled_at = now + Duration::seconds(backoff_delay(job, seed));
     }
 }
 
-fn backoff_delay(job: &SJob) -> i64 {
-    let exponent = job.attempts.saturating_sub(1);
-    let delay = job
-        .base_delay
-        .saturating_mul(2_i64.saturating_pow(exponent));
-    delay.min(job.max_delay).max(0)
+fn backoff_delay(job: &SJob, seed: u64) -> i64 {
+    stasis::application::runtime::job_lifecycle::full_jitter_seconds(
+        seed,
+        &job.id,
+        job.attempts,
+        job.base_delay,
+        job.max_delay,
+    )
 }
 
 fn cancel(job: &mut SJob) {
@@ -1938,14 +1995,17 @@ mod tests {
                 max_delay: 8,
             },
         );
-        job.attempts = 1;
-        assert_eq!(backoff_delay(&job), 2);
-        job.attempts = 2;
-        assert_eq!(backoff_delay(&job), 4);
-        job.attempts = 3;
-        assert_eq!(backoff_delay(&job), 8);
-        job.attempts = 4;
-        assert_eq!(backoff_delay(&job), 8);
+        for attempts in 1..=4 {
+            job.attempts = attempts;
+            let cap = stasis::application::runtime::job_lifecycle::capped_backoff_seconds(
+                job.base_delay,
+                job.max_delay,
+                attempts,
+            );
+            let delay = backoff_delay(&job, 1);
+            assert!(delay <= cap, "attempt {attempts} delay {delay} cap {cap}");
+            assert_eq!(delay, backoff_delay(&job, 1));
+        }
     }
 
     #[test]
@@ -2287,6 +2347,7 @@ mod tests {
         let clock = SimClock::new();
         let runtime =
             InMemoryRuntime::with_dependencies(clock.clone(), Arc::new(AtomicIdGenerator::new(1)));
+        runtime.set_backoff_seed(crate::rng::split(7, "backoff"));
         let spec = Spec::boot(7, &config(), clock.now()).with_handler(handler);
         runtime
             .register_recurring(spec.harness_recurring())
@@ -2480,7 +2541,14 @@ mod tests {
         assert_eq!(job.state, JobState::Enqueued);
         assert_eq!(job.attempts, 1);
         assert!(job.lease_owner.is_none());
-        assert_eq!(job.scheduled_at, clock.now() + Duration::seconds(2));
+        let delay = stasis::application::runtime::job_lifecycle::full_jitter_seconds(
+            spec.worlds[0].seed,
+            "job-1",
+            1,
+            config().backoff_base_seconds,
+            config().backoff_max_seconds,
+        );
+        assert_eq!(job.scheduled_at, clock.now() + Duration::seconds(delay));
 
         let (runtime, mut spec, clock) = runtime_pair(HandlerModel::Free).await;
         runtime.register_handler(SucceedHandler).unwrap();

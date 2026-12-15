@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Recurring materialization commits the root and cadence together. A failed commit no longer leaves a root behind an unadvanced schedule, and a retry after a lost commit acknowledgment reads the advanced cadence. Existing job and delivery key formats are unchanged. Quiesce old schedulers before upgrade; reconcile any retained legacy leases as described in the recurring jobs guide.
+- Recurring materialization commits the root and cadence together. A failed commit no longer leaves a root behind an unadvanced schedule, and a retry after a lost commit acknowledgment reads the advanced cadence. The idempotency key is `recurring:{id}:{next_run_at}`. Quiesce old schedulers before upgrade; reconcile any retained legacy leases as described in the recurring jobs guide.
 
 ## [0.17.1] - 2026-12-14
 

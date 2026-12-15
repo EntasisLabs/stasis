@@ -72,5 +72,36 @@ pub struct OutboxEvent {
     pub published_at: Option<DateTime<Utc>>,
     pub next_attempt_at: Option<DateTime<Utc>>,
     pub last_publish_error: Option<String>,
+    /// Publisher that holds the soft lease. Empty when the row is free.
+    #[serde(default)]
+    pub claimed_by: Option<String>,
+    /// When the soft lease stops blocking another publisher.
+    #[serde(default)]
+    pub claim_expires_at: Option<DateTime<Utc>>,
+    /// Fence for settlement. A publisher may mark the row only while this
+    /// still matches the token it received from [`crate::ports::outbound::runtime::outbox_store::OutboxStore::claim_pending`].
+    #[serde(default)]
+    pub claim_token: u64,
     pub event: RuntimeEvent,
+}
+
+/// One pending row held by a publisher until [`OutboxEvent::claim_token`] is settled.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutboxClaim {
+    pub event: OutboxEvent,
+    pub claim_token: u64,
+}
+
+/// A pending row another publisher may take. A live lease blocks the claim.
+pub fn outbox_claim_open(event: &OutboxEvent, now: DateTime<Utc>) -> bool {
+    if event.status != OutboxStatus::Pending {
+        return false;
+    }
+    if event.next_attempt_at.is_some_and(|next| next > now) {
+        return false;
+    }
+    match (event.claimed_by.as_ref(), event.claim_expires_at) {
+        (Some(_), Some(expiry)) if expiry > now => false,
+        _ => true,
+    }
 }
