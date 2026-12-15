@@ -258,8 +258,8 @@ pub async fn reconcile_with_removal_policies(
             OnRemovePolicy::Drain => {
                 let mut disabled = current.clone();
                 disabled.enabled = false;
-                disabled.lease_owner = None;
-                disabled.lease_expires_at = None;
+                // Retain unresolved legacy materialization evidence across drain
+                // and a later re-enable. Drain only disables future publication.
                 runtime
                     .save_recurring(disabled)
                     .await
@@ -480,6 +480,41 @@ mod tests {
         assert_eq!(report.skipped_cancel, vec!["stasisd:c".to_string()]);
         let defs = runtime.list_recurring().await.unwrap();
         assert!(defs.iter().any(|d| d.id == "stasisd:c" && !d.enabled));
+    }
+
+    #[tokio::test]
+    async fn drain_and_reenable_preserve_unresolved_legacy_lease() {
+        let runtime = RuntimeSdk::in_memory().await.unwrap();
+        let schedule = schedule("legacy", "0/1 * * * * *");
+        reconcile(&runtime, &desired(vec![schedule.clone()]))
+            .await
+            .unwrap();
+        let mut def = runtime.list_recurring().await.unwrap().remove(0);
+        let now = runtime.clock().now();
+        def.next_run_at = now - chrono::Duration::minutes(2);
+        def.lease_expires_at = Some(now - chrono::Duration::minutes(1));
+        def.lease_owner = Some("legacy".into());
+        runtime.save_recurring(def.clone()).await.unwrap();
+
+        reconcile(&runtime, &desired(vec![])).await.unwrap();
+        let drained = runtime.list_recurring().await.unwrap().remove(0);
+        assert!(!drained.enabled);
+        assert_eq!(drained.lease_owner, def.lease_owner);
+        assert_eq!(drained.lease_expires_at, def.lease_expires_at);
+
+        reconcile(&runtime, &desired(vec![schedule])).await.unwrap();
+        let enabled = runtime.list_recurring().await.unwrap().remove(0);
+        assert!(enabled.enabled);
+        assert_eq!(enabled.lease_owner, def.lease_owner);
+        assert_eq!(enabled.lease_expires_at, def.lease_expires_at);
+        assert!(
+            runtime
+                .materialize_recurring_now("current")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unresolved legacy lease")
+        );
     }
 
     #[tokio::test]

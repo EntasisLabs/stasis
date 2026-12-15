@@ -30,6 +30,8 @@ use std::sync::Arc;
 use stasis::application::runtime::in_memory_runtime::InMemoryRuntime;
 use stasis::application::runtime::sqlite_runtime::SqliteRuntime;
 use stasis::application::runtime::store_runtime::StoreRuntime;
+use stasis::domain::runtime::job::JobState;
+use stasis::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
 use stasis::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use stasis::infrastructure::runtime::noop_runtime_metrics::NoopRuntimeMetrics;
 use stasis::infrastructure::sqlite::executor_attempt_store::ExecutorJobAttemptStore;
@@ -45,7 +47,10 @@ use stasis::infrastructure::sqlite::{
     DurableSqliteKernel, RusqliteExecutor, SqlExecutor, SqlFaultHook,
 };
 use stasis::infrastructure::telemetry::NoopRuntimeTracing;
+use stasis::ports::outbound::runtime::clock::Clock;
 use stasis::ports::outbound::runtime::id_generator::IdGenerator;
+use stasis::ports::outbound::runtime::job_store::JobStore;
+use stasis::ports::outbound::runtime::recurring_store::RecurringStore;
 
 pub use faults::FaultPlan;
 use faults::{Host, SqlFaultControl};
@@ -418,6 +423,147 @@ async fn run_executor(seed: u64, steps: usize, faults: &FaultPlan) -> Result<Out
         .map_err(|err| err.to_string())
 }
 
+/// Crash after the recurring enqueue and before the schedule save, then
+/// materialize again after the lease expires. One job remains, keyed on the
+/// original fire time. Memory, SQLite, and the Durable Object executor.
+pub async fn prove_recurring_redelivery() -> Result<(), String> {
+    {
+        let clock = SimClock::new();
+        let runtime = InMemoryRuntime::with_dependencies(clock.clone(), ids());
+        prove_redelivery(runtime, clock).await?;
+    }
+    {
+        let clock = SimClock::new();
+        let session = SqliteSession::open(":memory:").map_err(|err| err.to_string())?;
+        let runtime = SqliteRuntime::with_dependencies(session, clock.clone(), ids());
+        prove_redelivery(runtime, clock).await?;
+    }
+    {
+        let clock = SimClock::new();
+        let exec: Arc<dyn SqlExecutor> =
+            Arc::new(RusqliteExecutor::open_in_memory().map_err(|err| err.to_string())?);
+        DurableSqliteKernel::open(exec.clone()).map_err(|err| err.to_string())?;
+        let runtime = StoreRuntime::from_stores(
+            ExecutorJobStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorRecurringStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorOutboxStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorJobAttemptStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorDurableWaitStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorJobContinuationStore::new(exec.clone()).with_clock(clock.clone()),
+            ExecutorInboundTriggerStore::new(exec.clone()),
+            ExecutorResourceLeaseStore::new(exec),
+            clock.clone(),
+            ids(),
+            Arc::new(NoopRuntimeMetrics),
+            Arc::new(NoopRuntimeTracing),
+        );
+        prove_redelivery(runtime, clock).await?;
+    }
+    Ok(())
+}
+
+async fn prove_redelivery<J, R, O, A, W, Cn, I, L>(
+    runtime: StoreRuntime<J, R, O, A, W, Cn, I, L>,
+    clock: Arc<SimClock>,
+) -> Result<(), String>
+where
+    J: JobStore + Clone + 'static,
+    R: RecurringStore + Clone + 'static,
+    O: stasis::ports::outbound::runtime::outbox_store::OutboxStore + Clone + 'static,
+    A: stasis::ports::outbound::runtime::job_attempt_store::JobAttemptStore + Clone + 'static,
+    W: stasis::ports::outbound::runtime::durable_wait_store::DurableWaitStore + Clone + 'static,
+    Cn: stasis::ports::outbound::runtime::job_continuation_store::JobContinuationStore
+        + Clone
+        + 'static,
+    I: stasis::ports::outbound::runtime::inbound_trigger_store::InboundTriggerStore
+        + Clone
+        + 'static,
+    L: stasis::ports::outbound::runtime::resource_lease_store::ResourceLeaseStore + Clone + 'static,
+{
+    let now = clock.now();
+    let id = "rec-redelivery";
+    runtime
+        .register_recurring(RecurringDefinition {
+            id: id.into(),
+            queue: "q0".into(),
+            job_type: "sim".into(),
+            payload_template_ref: "{}".into(),
+            cron_expr: "0/1 * * * * * *".into(),
+            timezone: "UTC".into(),
+            jitter_seconds: 0,
+            enabled: true,
+            max_attempts: 3,
+            next_run_at: now,
+            last_run_at: None,
+            lease_owner: None,
+            lease_expires_at: None,
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    let first = runtime
+        .enqueue_due_recurring_without_advancing(now, "sim-scheduler")
+        .await
+        .map_err(|err| err.to_string())?;
+    if first != 1 {
+        return Err(format!("crash window enqueued {first}, want 1"));
+    }
+    clock.advance(40);
+    let later = clock.now();
+    let second = runtime
+        .materialize_recurring(later, "sim-scheduler")
+        .await
+        .map_err(|err| err.to_string())?;
+    if second != 0 {
+        return Err(format!("redelivery inserted {second} new jobs"));
+    }
+    let mut jobs = Vec::new();
+    for state in [
+        JobState::Enqueued,
+        JobState::Leased,
+        JobState::Running,
+        JobState::Succeeded,
+        JobState::Failed,
+        JobState::DeadLetter,
+        JobState::Canceled,
+    ] {
+        jobs.extend(
+            runtime
+                .job_store
+                .list_by_state(state)
+                .await
+                .map_err(|err| err.to_string())?,
+        );
+    }
+    if jobs.len() != 1 {
+        return Err(format!(
+            "{} jobs after one fire was redelivered",
+            jobs.len()
+        ));
+    }
+    let expected = recurring_fire_key(id, now);
+    if jobs[0].idempotency_key != expected {
+        return Err(format!(
+            "key {} is not the scheduled fire {expected}",
+            jobs[0].idempotency_key
+        ));
+    }
+    let defs = runtime
+        .recurring_store
+        .list()
+        .await
+        .map_err(|err| err.to_string())?;
+    let Some(definition) = defs.into_iter().find(|row| row.id == id) else {
+        return Err("recurring definition missing after redelivery".into());
+    };
+    if definition.next_run_at <= now {
+        return Err("schedule did not advance after the redelivery".into());
+    }
+    if definition.lease_owner.is_some() {
+        return Err("schedule lease still held after the redelivery".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FaultPlan, run_memory};
@@ -437,5 +583,10 @@ mod tests {
             "{}",
             outcome.violations.join("\n")
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn recurring_crash_redelivery_is_one_job_on_memory_sqlite_and_executor() {
+        super::prove_recurring_redelivery().await.unwrap();
     }
 }

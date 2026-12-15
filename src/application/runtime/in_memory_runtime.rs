@@ -8,7 +8,7 @@ use crate::application::runtime::store_runtime::StoreRuntime;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{Job, JobState};
 use crate::domain::runtime::job_attempt::JobAttempt;
-use crate::domain::runtime::outbox::{OutboxEvent, OutboxStatus};
+use crate::domain::runtime::outbox::{OutboxClaim, OutboxEvent, OutboxStatus, outbox_claim_open};
 use crate::domain::runtime::recurring::RecurringDefinition;
 use crate::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use crate::infrastructure::runtime::in_memory_durable_wait_store::InMemoryDurableWaitStore;
@@ -94,6 +94,7 @@ impl
             state: Default::default(),
             inbound: Default::default(),
             clock: clock.clone(),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         Self::from_stores(
             job_store.clone(),
@@ -161,8 +162,11 @@ pub(crate) struct NativeState {
 #[derive(Clone)]
 pub struct InMemoryJobStore {
     pub(crate) state: Arc<RwLock<NativeState>>,
-    pub(crate) inbound: Arc<RwLock<HashMap<String, crate::domain::runtime::inbound_trigger::InboundTriggerReceipt>>>,
+    pub(crate) inbound: Arc<
+        RwLock<HashMap<String, crate::domain::runtime::inbound_trigger::InboundTriggerReceipt>>,
+    >,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) backoff_seed: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Default for InMemoryJobStore {
     fn default() -> Self {
@@ -170,6 +174,7 @@ impl Default for InMemoryJobStore {
             state: Default::default(),
             inbound: Default::default(),
             clock: Arc::new(SystemClock),
+            backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 }
@@ -248,7 +253,8 @@ impl InMemoryJobStore {
             other => other,
         };
         snapshot.wakeup_pending = false;
-        let mut publication = publication(&snapshot, outcome, now);
+        let seed = self.backoff_seed.load(std::sync::atomic::Ordering::Relaxed);
+        let mut publication = publication(&snapshot, outcome, now, seed);
         // Receipt digest identifies the submitted outcome, not the native wakeup adjustment.
         publication.receipt.digest = digest;
         if !recovery && let Some(staged) = state.staged.get(&staged_key) {
@@ -357,9 +363,72 @@ fn issue_incarnation(state: &mut NativeState, job: &mut Job) -> Result<()> {
     Ok(())
 }
 
+impl InMemoryJobStore {
+    fn insert_new(&self, mut job: Job) -> Result<()> {
+        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+            return Err(StasisError::PortFailure(
+                "insert requires a new enqueued job without terminal output".into(),
+            ));
+        }
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        if state.jobs.contains_key(&job.id) {
+            return Err(StasisError::PortFailure("job already exists".into()));
+        }
+        issue_incarnation(&mut state, &mut job)?;
+        job.wakeup_pending = false;
+        job.execution_epoch = 0;
+        job.version = 0;
+        state.jobs.insert(job.id.clone(), job);
+        Ok(())
+    }
+
+    /// Insert the fire, or return false when that idempotency key is already stored.
+    /// A duplicate key is not an error: the cadence commit still proceeds.
+    pub(crate) fn insert_absent_key(&self, mut job: Job) -> Result<bool> {
+        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+            return Err(StasisError::PortFailure(
+                "insert requires a new enqueued job without terminal output".into(),
+            ));
+        }
+        job.lease_owner = None;
+        job.lease_expires_at = None;
+        job.heartbeat_at = None;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        if state
+            .jobs
+            .values()
+            .any(|stored| stored.idempotency_key == job.idempotency_key)
+        {
+            return Ok(false);
+        }
+        if state.jobs.contains_key(&job.id) {
+            return Err(StasisError::PortFailure("job already exists".into()));
+        }
+        issue_incarnation(&mut state, &mut job)?;
+        job.wakeup_pending = false;
+        job.execution_epoch = 0;
+        job.version = 0;
+        state.jobs.insert(job.id.clone(), job);
+        Ok(true)
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl JobStore for InMemoryJobStore {
+    fn set_backoff_seed(&self, seed: u64) {
+        self.backoff_seed
+            .store(seed, std::sync::atomic::Ordering::Relaxed);
+    }
     async fn pending_lifecycle(&self) -> Result<Vec<(String, ExecutionReceipt)>> {
         let state = self
             .state
@@ -399,28 +468,28 @@ impl JobStore for InMemoryJobStore {
         }
         Ok(())
     }
-    async fn insert(&self, mut job: Job) -> Result<()> {
-        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
-            return Err(StasisError::PortFailure(
-                "insert requires a new enqueued job without terminal output".into(),
-            ));
-        }
-        job.lease_owner = None;
-        job.lease_expires_at = None;
-        job.heartbeat_at = None;
-        let mut state = self
-            .state
-            .write()
-            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
-        if state.jobs.contains_key(&job.id) {
-            return Err(StasisError::PortFailure("job already exists".into()));
-        }
-        issue_incarnation(&mut state, &mut job)?;
-        job.wakeup_pending = false;
-        job.execution_epoch = 0;
-        job.version = 0;
-        state.jobs.insert(job.id.clone(), job);
-        Ok(())
+    async fn insert(&self, job: Job) -> Result<()> {
+        self.insert_new(job)
+    }
+    async fn commit_recurring(
+        &self,
+        recurring: &dyn RecurringStore,
+        expected: &RecurringDefinition,
+        job: Job,
+        tick: DateTime<Utc>,
+        next: DateTime<Utc>,
+    ) -> Result<bool> {
+        let recurring = (recurring as &dyn std::any::Any)
+            .downcast_ref::<InMemoryRecurringStore>()
+            .ok_or_else(|| {
+                StasisError::PortFailure("incompatible recurring store for in-memory commit".into())
+            })?;
+        let mut fresh = false;
+        let advanced = recurring.commit_occurrence(expected, tick, next, || {
+            fresh = self.insert_absent_key(job)?;
+            Ok(())
+        })?;
+        Ok(advanced && fresh)
     }
     async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
         let state = self
@@ -1238,7 +1307,11 @@ impl JobStore for InMemoryJobStore {
             .read()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
         require_step_grant(&state, grant, self.clock.now())?;
-        let generation = state.step_generations.get(&grant.job_id).copied().unwrap_or(0);
+        let generation = state
+            .step_generations
+            .get(&grant.job_id)
+            .copied()
+            .unwrap_or(0);
         let id = crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
         Ok(state.steps.get(&id).cloned())
     }
@@ -1412,9 +1485,7 @@ impl JobStore for InMemoryJobStore {
             .collect::<std::collections::HashSet<_>>();
         native.staged.retain(|(id, _, _), _| live.contains(id));
         native.steps.retain(|_, step| live.contains(&step.job_id));
-        native
-            .step_generations
-            .retain(|id, _| live.contains(id));
+        native.step_generations.retain(|id, _| live.contains(id));
         Ok(removed)
     }
 
@@ -1603,6 +1674,64 @@ impl OutboxStore for InMemoryOutboxStore {
         Ok(pending)
     }
 
+    async fn claim_pending(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+        lease_seconds: i64,
+        limit: usize,
+    ) -> Result<Vec<OutboxClaim>> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("outbox store lock poisoned".to_string()))?;
+        let events = &mut state.events;
+        let mut ids: Vec<String> = events
+            .values()
+            .filter(|event| outbox_claim_open(event, now))
+            .map(|event| event.event_id.clone())
+            .collect();
+        ids.sort_by(|left_id, right_id| {
+            let left = &events[left_id];
+            let right = &events[right_id];
+            let left_due = left.next_attempt_at.unwrap_or(left.event.occurred_at);
+            let right_due = right.next_attempt_at.unwrap_or(right.event.occurred_at);
+            left_due.cmp(&right_due).then_with(|| left_id.cmp(right_id))
+        });
+        ids.truncate(limit);
+        let expiry = now + Duration::seconds(lease_seconds.max(0));
+        let mut claims = Vec::with_capacity(ids.len());
+        for id in ids {
+            let event = events
+                .get_mut(&id)
+                .expect("claim id was taken from this map");
+            event.claim_token = event.claim_token.saturating_add(1);
+            event.claimed_by = Some(worker_id.to_string());
+            event.claim_expires_at = Some(expiry);
+            claims.push(OutboxClaim {
+                claim_token: event.claim_token,
+                event: event.clone(),
+            });
+        }
+        Ok(claims)
+    }
+
+    async fn settle(&self, mut event: OutboxEvent, claim_token: u64) -> Result<bool> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("outbox store lock poisoned".to_string()))?;
+        let Some(current) = state.events.get(&event.event_id) else {
+            return Ok(false);
+        };
+        if current.claim_token != claim_token {
+            return Ok(false);
+        }
+        event.claim_token = claim_token;
+        state.events.insert(event.event_id.clone(), event);
+        Ok(true)
+    }
+
     async fn list_by_job_id(&self, job_id: &str) -> Result<Vec<OutboxEvent>> {
         let state = self
             .state
@@ -1695,6 +1824,37 @@ impl OutboxStore for InMemoryOutboxStore {
     }
 }
 
+impl InMemoryRecurringStore {
+    pub(crate) fn commit_occurrence(
+        &self,
+        expected: &RecurringDefinition,
+        tick: DateTime<Utc>,
+        next: DateTime<Utc>,
+        insert: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        let mut state = self
+            .defs
+            .write()
+            .map_err(|_| StasisError::PortFailure("recurring store lock poisoned".into()))?;
+        let Some(current) = state.get_mut(&expected.id) else {
+            return Ok(false);
+        };
+        if current != expected
+            || !current.is_due(tick)
+            || current.lease_owner.is_some()
+            || current.lease_expires_at.is_some()
+        {
+            return Ok(false);
+        }
+        // The definition lock covers admission and cadence. Readers/schedulers
+        // cannot observe the old cadence after the root becomes visible.
+        insert()?;
+        current.last_run_at = Some(tick);
+        current.next_run_at = next;
+        Ok(true)
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl RecurringStore for InMemoryRecurringStore {
@@ -1714,6 +1874,15 @@ impl RecurringStore for InMemoryRecurringStore {
             .write()
             .map_err(|_| StasisError::PortFailure("recurring store lock poisoned".to_string()))?;
 
+        if state
+            .get(&definition.id)
+            .is_some_and(|current| current.last_run_at > definition.last_run_at)
+        {
+            return Err(StasisError::PortFailure(format!(
+                "stale recurring save for {}; reload the definition before changing it",
+                definition.id,
+            )));
+        }
         state.insert(definition.id.clone(), definition);
         Ok(())
     }
@@ -1732,12 +1901,7 @@ impl RecurringStore for InMemoryRecurringStore {
         let mut leased = Vec::new();
 
         for definition in state.values_mut() {
-            let lease_expired = definition
-                .lease_expires_at
-                .map(|expiry| expiry <= now)
-                .unwrap_or(true);
-
-            if definition.enabled && definition.next_run_at <= now && lease_expired {
+            if definition.is_due(now) {
                 definition.lease_owner = Some(scheduler_id.to_string());
                 definition.lease_expires_at = Some(now + Duration::seconds(lease_seconds));
                 leased.push(definition.clone());

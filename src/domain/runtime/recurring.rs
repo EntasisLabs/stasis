@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use crate::domain::errors::{Result, StasisError};
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecurringDefinition {
     pub id: String,
     pub queue: String,
@@ -22,7 +22,22 @@ pub struct RecurringDefinition {
     pub lease_expires_at: Option<DateTime<Utc>>,
 }
 
+/// Idempotency key for one scheduled fire.
+///
+/// The stamp is the schedule's `next_run_at`, not the time the scheduler woke
+/// up. A crash after the enqueue and before the schedule advances redelivers
+/// the same key, so the second insert collapses to the job already stored.
+pub fn recurring_fire_key(id: &str, fire_at: DateTime<Utc>) -> String {
+    format!("recurring:{id}:{}", fire_at.timestamp())
+}
+
 impl RecurringDefinition {
+    pub(crate) fn is_due(&self, now: DateTime<Utc>) -> bool {
+        self.enabled
+            && self.next_run_at <= now
+            && self.lease_expires_at.is_none_or(|expiry| expiry <= now)
+    }
+
     pub fn compute_next_run_at(&self, from: DateTime<Utc>) -> Result<DateTime<Utc>> {
         let schedule = Schedule::from_str(&self.cron_expr).map_err(|e| {
             StasisError::PortFailure(format!(

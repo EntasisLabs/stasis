@@ -1,0 +1,34 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup nightly Rust
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install a C++ toolchain for libFuzzer
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Fuzz inbox and envelope decoding
+        run: cargo fuzz run inbox_envelope -- -max_total_time=60
+
+      - name: Fuzz federated envelope verification
+        run: cargo fuzz run federated_envelope -- -max_total_time=60
+
+      - name: Fuzz cron expressions
+        run: cargo fuzz run cron_expr -- -max_total_time=60

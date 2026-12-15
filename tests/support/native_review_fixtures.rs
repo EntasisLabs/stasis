@@ -764,9 +764,11 @@ async fn actual_kv_reopen_preserves_control_incarnations_and_signal_receipt() {
             .commit_execution(&a, outcome.clone())
             .await
             .unwrap();
+        // Drop does not wait for the embedded engine. shutdown returns only
+        // after that engine is gone, and the last handle then releases the lock.
+        rt.job_store.db().shutdown().await.unwrap();
         (a, outcome, last)
     };
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     {
         let rt = SurrealRuntime::new(open(&endpoint).await);
         let s = rt.job_context_services();
@@ -811,8 +813,8 @@ async fn actual_kv_reopen_preserves_control_incarnations_and_signal_receipt() {
                 .len(),
             7
         );
+        rt.job_store.db().shutdown().await.unwrap();
     }
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     std::fs::remove_dir_all(root).unwrap();
 }
 #[allow(clippy::disallowed_methods)]

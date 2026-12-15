@@ -46,7 +46,7 @@ use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundProtocol};
 use crate::domain::runtime::job::{Job, JobState, NewJob};
 use crate::domain::runtime::job_attempt::JobAttempt;
 use crate::domain::runtime::outbox::{OutboxEvent, OutboxPublishPolicy, OutboxStatus};
-use crate::domain::runtime::recurring::RecurringDefinition;
+use crate::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
 use crate::domain::runtime::resource_lease::{FencingToken, OwnerId, ResourceKey, ResourceLease};
 use crate::domain::runtime::typed_contract::{StasisEvent, StasisJob};
 use crate::infrastructure::runtime::portable_time::Instant;
@@ -377,6 +377,11 @@ where
 
     pub fn clock(&self) -> Arc<dyn Clock> {
         self.clock.clone()
+    }
+
+    /// Seed full-jitter retry delays. The sim passes a split of `DST_SEED`.
+    pub fn set_backoff_seed(&self, seed: u64) {
+        self.job_store.set_backoff_seed(seed);
     }
 
     pub fn id_generator(&self) -> Arc<dyn IdGenerator> {
@@ -893,61 +898,123 @@ where
         self.enforce_retention(self.clock.now()).await
     }
 
+    /// Coalesce due slots into one root per definition. The scheduler ID remains
+    /// for API compatibility; a snapshot compare-and-swap fences publication.
+    ///
+    /// The idempotency key is [`recurring_fire_key`]: `recurring:{id}:{next_run_at}`.
+    /// A root that was stored without its cadence update commits again as the
+    /// same key, so the cadence advances and no second job is inserted.
     pub async fn materialize_recurring(
         &self,
         now: DateTime<Utc>,
-        scheduler_id: &str,
+        _scheduler_id: &str,
     ) -> Result<usize> {
-        let due = self
-            .recurring_store
-            .lease_due(now, scheduler_id, 30)
-            .await?;
-
+        let mut due = self.recurring_store.list_due(now).await?;
+        due.sort_by(|left, right| left.id.cmp(&right.id));
         let mut produced = 0usize;
+        let mut unresolved = Vec::new();
 
-        for mut definition in due {
-            if !definition.enabled {
+        for definition in due {
+            // Only the split-write scheduler persists leases. With a legacy
+            // lease we cannot tell whether its slot was already published.
+            if definition.lease_owner.is_some() || definition.lease_expires_at.is_some() {
+                unresolved.push(definition.id);
                 continue;
             }
-
+            let next = definition.compute_next_run_at(now)?;
             let id = self
                 .id_generator
                 .allocate(&definition.id)
                 .await?
                 .to_string();
-
-            let scheduled_at = now + Duration::seconds(definition.jitter_seconds.max(0));
-
-            let job = NewJob {
-                id,
-                queue: definition.queue.clone(),
-                job_type: definition.job_type.clone(),
-                payload_ref: definition.payload_template_ref.clone(),
-                priority: 100,
-                max_attempts: definition.max_attempts,
-                idempotency_key: format!("recurring:{}:{}", definition.id, now.timestamp()),
-                correlation_id: definition.id.clone(),
-                causation_id: definition.id.clone(),
-                trace_id: trace_id_for_enqueue(|| definition.id.clone()),
-                input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(
-                    definition.payload_template_ref.clone(),
-                )),
-                placement: crate::domain::runtime::placement::PlacementConstraints::default(),
-                scheduled_at,
-                backoff_policy: Default::default(),
-            };
-
-            self.enqueue(job).await?;
-
-            definition.last_run_at = Some(now);
-            definition.next_run_at = definition.compute_next_run_at(now)?;
-            definition.lease_owner = None;
-            definition.lease_expires_at = None;
-            self.recurring_store.save(definition).await?;
-            produced += 1;
+            let job = self.recurring_fire_job(&definition, &id, now);
+            if self
+                .job_store
+                .commit_recurring(
+                    &self.recurring_store,
+                    &definition,
+                    job.into_job(),
+                    now,
+                    next,
+                )
+                .await?
+            {
+                produced += 1;
+            }
         }
 
+        if !unresolved.is_empty() {
+            return Err(StasisError::PortFailure(format!(
+                "unresolved legacy lease on recurring definitions [{}]; reconcile pending slots before resuming their scheduling",
+                unresolved.join(", "),
+            )));
+        }
         Ok(produced)
+    }
+
+    /// Publish due fires and return before the cadence commit.
+    ///
+    /// The sim crash fault calls this. It does not take a scheduler lease:
+    /// a leftover lease is an unresolved legacy slot, and materialize will not
+    /// guess at it. The next [`Self::materialize_recurring`] sees the same
+    /// [`recurring_fire_key`], advances the cadence, and does not insert again.
+    pub async fn enqueue_due_recurring_without_advancing(
+        &self,
+        now: DateTime<Utc>,
+        _scheduler_id: &str,
+    ) -> Result<usize> {
+        let mut due = self.recurring_store.list_due(now).await?;
+        due.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut produced = 0usize;
+        for definition in due {
+            if definition.lease_owner.is_some() || definition.lease_expires_at.is_some() {
+                continue;
+            }
+            if self.enqueue_recurring_fire(&definition, now).await? {
+                produced += 1;
+            }
+        }
+        Ok(produced)
+    }
+
+    fn recurring_fire_job(
+        &self,
+        definition: &RecurringDefinition,
+        id: &str,
+        now: DateTime<Utc>,
+    ) -> NewJob {
+        NewJob {
+            id: id.to_string(),
+            queue: definition.queue.clone(),
+            job_type: definition.job_type.clone(),
+            payload_ref: definition.payload_template_ref.clone(),
+            priority: 100,
+            max_attempts: definition.max_attempts,
+            idempotency_key: recurring_fire_key(&definition.id, definition.next_run_at),
+            correlation_id: definition.id.clone(),
+            causation_id: definition.id.clone(),
+            trace_id: trace_id_for_enqueue(|| definition.id.clone()),
+            input_provenance: Some(crate::domain::runtime::provenance::ProvenanceRef::sttp(
+                definition.payload_template_ref.clone(),
+            )),
+            placement: crate::domain::runtime::placement::PlacementConstraints::default(),
+            scheduled_at: now + Duration::seconds(definition.jitter_seconds.max(0)),
+            backoff_policy: Default::default(),
+        }
+    }
+
+    async fn enqueue_recurring_fire(
+        &self,
+        definition: &RecurringDefinition,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let id = self.id_generator.allocate(&definition.id).await?;
+        let job = self.recurring_fire_job(definition, &id, now);
+        let stored = self
+            .job_store
+            .insert_if_new_idempotency_key(job.into_job())
+            .await?;
+        Ok(stored == id)
     }
 
     pub async fn process_once(
@@ -1121,20 +1188,17 @@ where
             .map_err(|_| StasisError::PortFailure("publish policy lock poisoned".to_string()))?
             .clone();
 
-        let pending = self.outbox_store.list_pending(limit).await?;
+        let claims = self
+            .outbox_store
+            .claim_pending("outbox-publisher", now, DEFAULT_JOB_LEASE_SECONDS, limit)
+            .await?;
         let mut published = 0usize;
         let operation_telemetry =
             OperationTelemetry::new(self.metrics.clone(), self.tracing.clone());
 
-        for mut event in pending {
-            if event
-                .next_attempt_at
-                .map(|next| next > now)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-
+        for claim in claims {
+            let token = claim.claim_token;
+            let mut event = claim.event;
             let event_type = runtime_event_type_name(&event.event.event_type);
             let _publish_span =
                 operation_telemetry.outbox_publish_span(event_type, &event.event.job_id);
@@ -1146,10 +1210,13 @@ where
                     event.published_at = Some(now);
                     event.next_attempt_at = None;
                     event.last_publish_error = None;
-                    self.outbox_store.save(event).await?;
-                    published += 1;
-                    self.metrics
-                        .incr_counter(metric_keys::OUTBOX_PUBLISH_SUCCESS_TOTAL, 1);
+                    event.claimed_by = None;
+                    event.claim_expires_at = None;
+                    if self.outbox_store.settle(event, token).await? {
+                        published += 1;
+                        self.metrics
+                            .incr_counter(metric_keys::OUTBOX_PUBLISH_SUCCESS_TOTAL, 1);
+                    }
                 }
                 Err(err) => {
                     event.publish_attempts = event.publish_attempts.saturating_add(1);
@@ -1168,8 +1235,10 @@ where
                         event.status = OutboxStatus::Pending;
                         event.next_attempt_at = Some(now + Duration::seconds(delay.max(0)));
                     }
+                    event.claimed_by = None;
+                    event.claim_expires_at = None;
 
-                    self.outbox_store.save(event).await?;
+                    self.outbox_store.settle(event, token).await?;
                     self.metrics
                         .incr_counter(metric_keys::OUTBOX_PUBLISH_FAILURE_TOTAL, 1);
                 }

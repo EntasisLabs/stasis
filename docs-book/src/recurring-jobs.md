@@ -21,7 +21,7 @@ Document the `RecurringDefinition` contract, schedule materialization semantics,
 3. `timezone` must be a valid IANA timezone string (e.g. `America/New_York`, `UTC`, `Europe/London`). Invalid timezone strings cause a `PortFailure` error.
 4. `next_run_at` is updated after each materialization by calling `compute_next_run_at(now)`. The definition is persisted back to the store with the new `next_run_at` and `last_run_at`.
 5. Disabled definitions (`enabled: false`) are skipped during materialization without error.
-6. Definitions are leased before materialization to prevent duplicate jobs across concurrent scheduler instances.
+6. A conditional commit checks the current definition and publishes the root together with the cadence update. Concurrent schedulers cannot both commit the same pending definition.
 
 ---
 
@@ -40,8 +40,8 @@ Document the `RecurringDefinition` contract, schedule materialization semantics,
 | `max_attempts` | `u32` | `max_attempts` applied to each materialized job |
 | `next_run_at` | `DateTime<Utc>` | Next scheduled materialization time (UTC) |
 | `last_run_at` | `Option<DateTime<Utc>>` | Last materialization time (UTC) |
-| `lease_owner` | `Option<String>` | Scheduler instance holding the current lease |
-| `lease_expires_at` | `Option<DateTime<Utc>>` | Lease expiry time |
+| `lease_owner` | `Option<String>` | Legacy scheduler lease owner; leave `None` for new definitions |
+| `lease_expires_at` | `Option<DateTime<Utc>>` | Legacy scheduler lease expiry; leave `None` for new definitions |
 
 ---
 
@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
 }
 ```
 
-The scheduler ID (`"scheduler-instance-1"`) identifies the calling instance for lease ownership. Use a stable, unique identifier per scheduler process.
+The scheduler ID argument remains for API compatibility. The commit checks the definition snapshot rather than relying on a scheduler lease.
 
 ### What happens per tick
 
@@ -145,12 +145,22 @@ For each due definition with `enabled: true`:
    - `queue` from the definition
    - `payload_ref` = `payload_template_ref`
    - `max_attempts` from the definition
-   - `idempotency_key` = `recurring:{id}:{unix_timestamp}` — prevents duplicate jobs if ticked twice within the same second
+   - `idempotency_key` = `recurring:{id}:{next_run_at}` — the timestamp is the scheduled fire, not the wake-up time. A root stored without its cadence update is the same key, so the next commit advances cadence and does not insert a second job
    - `scheduled_at` = `now + jitter_seconds`
-2. The job is enqueued.
-3. `last_run_at` is set to `now`.
-4. `next_run_at` is updated via `compute_next_run_at(now)`.
-5. The lease is released on the definition.
+2. The store compares the snapshot to the current enabled definition. If the cadence or configuration changed, the stale candidate publishes nothing.
+3. The root and the cadence update commit together. `last_run_at` is set to `now`, and `next_run_at` is computed from `now`. Missed slots coalesce into one root rather than replaying each slot. If the outcome of a commit is unknown, tick again: the persisted cadence determines what is still due.
+
+SQLite, the transactional SQLite executor (Durable Objects), and SurrealDB use database transactions; the in-memory runtime uses a lock. Custom `StoreRuntime` adapters must implement `JobStore::commit_recurring` for their paired stores; there is no split-write fallback. When saving a configuration change, reload and reapply it if a stale-save error indicates that a root committed since the definition was read.
+
+### Upgrading from v0.17.1
+
+No recurring schema migration or rekeying is needed. **Stop old schedulers and wait for their current ticks to finish before starting the new schedulers on the same ledger. Do not mix scheduler versions.** Inspect and reconcile old leases before reconfiguring retained definitions, including disabled schedules. A due definition with an unexpired legacy lease is not eligible; once the lease expires, the new scheduler reports an unresolved legacy lease and leaves that definition untouched. Other due definitions can still commit during that tick.
+
+An old lease may have been persisted before or after the old scheduler published its root. The old idempotency key encodes the tick, not the pending cron slot; retention, prior reconfiguration, or repeated old retries can make inference from the job table unsafe. Reconcile on a backed-up, quiescent ledger using retained roots and delivery/audit evidence:
+
+- If you confirm that the pending slot published, keep its root and delivery identity. Set `last_run_at` to the proven old publication tick and `next_run_at` to the next cron time after that tick, then clear both lease fields in the same save.
+- If you confirm that it did not publish, clear both lease fields without advancing cadence; the pending slot is still eligible.
+- If the outcome or tick cannot be established, keep the schedule paused and investigate; neither clearing the lease nor advancing cadence is a safe guess. The upgrade does not collapse historical duplicates or undo prior deliveries.
 
 ### Jitter
 
@@ -203,5 +213,5 @@ async fn main() -> Result<()> {
 ## Non-Goals
 
 - Expressions include a seconds field. How soon a sub-minute schedule runs depends on how often the worker calls `materialize_recurring_now`.
-- Materialization does not guarantee exactly-once job creation in the presence of network partitions. The `idempotency_key` is the mechanism that deduplicates jobs created within the same second.
+- The transaction covers local root creation and cadence, not exactly-once delivery to an external system.
 - The `payload_template_ref` is passed as a literal string — no template interpolation is performed at materialization time. Dynamic payloads require a custom scheduler that builds and registers definitions at runtime.

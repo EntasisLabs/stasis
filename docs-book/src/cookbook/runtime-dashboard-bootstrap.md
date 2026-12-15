@@ -82,7 +82,7 @@ Then call with auth:
 
 ```bash
 curl -i -X POST http://127.0.0.1:3007/action/scheduler/materialize \
-  -H 'authorization: Bearer replace-me' \
+  -H 'authorization: Bearer <YOUR_TOKEN>' \
   -H 'x-stasis-role: scheduler.admin'
 ```
 

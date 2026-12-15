@@ -111,6 +111,11 @@ pub(crate) enum Scope {
     ContinuationsParent(String),
     ContinuationChild(String),
     Recurring(String),
+    RecurringCommit {
+        recurring_id: String,
+        job_id: String,
+        idempotency_key: String,
+    },
     RecurringDue {
         now_ns: i64,
     },
@@ -421,6 +426,25 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
                 put_continuation(&mut snap, row.text(0)?)?;
             }
         }
+        Scope::RecurringCommit {
+            recurring_id,
+            job_id,
+            idempotency_key,
+        } => {
+            load_recurring(io, &mut snap, recurring_id)?;
+            load_job(io, &mut snap, job_id)?;
+            load_epoch(io, &mut snap, job_id)?;
+            let needle = format!(
+                "\"idempotency_key\":{}",
+                serde_json::to_string(idempotency_key).map_err(|error| err(error.to_string()))?
+            );
+            load_jobs_where(
+                io,
+                &mut snap,
+                "instr(payload, ?1) > 0",
+                &[SqlValue::text(&needle)],
+            )?;
+        }
         Scope::Recurring(id) => load_recurring(io, &mut snap, id)?,
         Scope::RecurringDue { now_ns } => {
             let rows = io.query(
@@ -507,6 +531,60 @@ pub(crate) fn flush(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
     flush_steps(io, working)?;
     flush_step_scopes(io, working)?;
     Ok(())
+}
+
+/// Insert a job and an optional outbox row through the same statement IO the
+/// runtime uses, so a caller-owned transaction can commit them with its own rows.
+#[cfg(feature = "sqlite")]
+pub(crate) fn enqueue_in(io: &mut dyn SqlIo, job: Job, outbox: Option<OutboxEvent>) -> Result<()> {
+    let mut snap = Snapshot::default();
+    load_job(io, &mut snap, &job.id)?;
+    load_epoch(io, &mut snap, &job.id)?;
+    if let Some(event) = &outbox {
+        load_event(io, &mut snap, &event.event_id)?;
+    }
+    let jobs = crate::application::runtime::in_memory_runtime::InMemoryJobStore {
+        state: std::sync::Arc::new(std::sync::RwLock::new(snap.state.clone())),
+        inbound: Default::default(),
+        clock: std::sync::Arc::new(crate::infrastructure::runtime::system_clock::SystemClock),
+        backoff_seed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    };
+    ready_store(crate::ports::outbound::runtime::job_store::JobStore::insert(&jobs, job))?;
+    if let Some(event) = outbox {
+        ready_store(
+            crate::ports::outbound::runtime::outbox_store::OutboxStore::insert(
+                &jobs.native_outbox_store(),
+                event,
+            ),
+        )?;
+    }
+    let state = jobs
+        .state
+        .read()
+        .map_err(|err| StasisError::PortFailure(err.to_string()))?
+        .clone();
+    flush(
+        io,
+        &WorkingSet {
+            before: snap,
+            state,
+            recurring: HashMap::new(),
+        },
+    )?;
+    raise_sequence_floor(io)?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn ready_store<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    let mut fut = std::pin::Pin::from(Box::new(fut));
+    match fut
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => Err(err("enqueue transition suspended")),
+    }
 }
 
 pub(crate) fn insert_fresh(

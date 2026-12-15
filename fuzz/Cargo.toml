@@ -1,0 +1,43 @@
+[package]
+name = "stasis-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+stasis-rs = { path = "..", default-features = false }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+cron = "0.12"
+
+[profile.release]
+debug = 1
+lto = false
+
+[[bin]]
+name = "inbox_envelope"
+path = "fuzz_targets/inbox_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "federated_envelope"
+path = "fuzz_targets/federated_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cron_expr"
+path = "fuzz_targets/cron_expr.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

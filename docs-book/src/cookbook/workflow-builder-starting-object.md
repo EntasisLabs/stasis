@@ -90,7 +90,7 @@ Action endpoints expect graph_state as a JSON string field.
 ```bash
 curl -sS -X POST http://127.0.0.1:3007/action/workflows/run-draft \
   -H 'content-type: application/json' \
-  -H 'authorization: Bearer replace-me' \
+  -H 'authorization: Bearer <YOUR_TOKEN>' \
   -H 'x-stasis-role: scheduler.admin' \
   -d '{
     "workflow_id": "wf-search",

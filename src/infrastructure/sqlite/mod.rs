@@ -74,4 +74,4 @@ pub use executor_workflow_store::ExecutorWorkflowDefinitionStore;
 #[cfg(feature = "sqlite")]
 pub use rusqlite_executor::RusqliteExecutor;
 #[cfg(feature = "sqlite")]
-pub use session::SqliteSession;
+pub use session::{SqliteSession, enqueue_on, enqueue_on_connection};

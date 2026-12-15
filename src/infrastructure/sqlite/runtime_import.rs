@@ -430,6 +430,9 @@ fn map_v1_event(row: &SqlRow) -> Result<OutboxEvent> {
         published_at: row.i64_opt(3)?.map(decode_time).transpose()?,
         next_attempt_at: row.i64_opt(4)?.map(decode_time).transpose()?,
         last_publish_error: row.text_opt(5)?,
+        claimed_by: None,
+        claim_expires_at: None,
+        claim_token: 0,
         event: RuntimeEvent {
             event_type,
             job_id: row.text(7)?,
