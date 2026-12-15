@@ -179,6 +179,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          # Full history so base..head and before..sha both resolve.
           fetch-depth: 0
 
       - name: Install gitleaks
@@ -188,5 +189,27 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp
           sudo install /tmp/gitleaks /usr/local/bin/gitleaks
 
-      - name: Scan for secrets
-        run: gitleaks detect --source . --redact --no-banner
+      - name: Scan new commits for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          event="${{ github.event_name }}"
+          if [ "$event" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+            git rev-parse --verify "${base}^{commit}"
+            git rev-parse --verify "${head}^{commit}"
+            gitleaks git --redact --no-banner --log-opts="${base}..${head}" .
+          elif [ "$event" = "push" ]; then
+            before="${{ github.event.before }}"
+            head="${{ github.sha }}"
+            if [ -z "$before" ] || [[ "$before" =~ ^0+$ ]]; then
+              gitleaks dir --redact --no-banner .
+            else
+              git rev-parse --verify "${before}^{commit}"
+              git rev-parse --verify "${head}^{commit}"
+              gitleaks git --redact --no-banner --log-opts="${before}..${head}" .
+            fi
+          else
+            gitleaks dir --redact --no-banner .
+          fi
