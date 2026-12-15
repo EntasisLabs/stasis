@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use crate::domain::errors::{Result, StasisError};
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecurringDefinition {
     pub id: String,
     pub queue: String,
@@ -23,6 +23,12 @@ pub struct RecurringDefinition {
 }
 
 impl RecurringDefinition {
+    pub(crate) fn is_due(&self, now: DateTime<Utc>) -> bool {
+        self.enabled
+            && self.next_run_at <= now
+            && self.lease_expires_at.is_none_or(|expiry| expiry <= now)
+    }
+
     pub fn compute_next_run_at(&self, from: DateTime<Utc>) -> Result<DateTime<Utc>> {
         let schedule = Schedule::from_str(&self.cron_expr).map_err(|e| {
             StasisError::PortFailure(format!(

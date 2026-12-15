@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`stasis-sim` interleaving.** A seeded single-threaded scheduler polls concurrent `process_once`, recover, and cancel calls, including handler and scripted-model yields, in an order chosen by the seed (uniform or PCT). The same seed run twice produces the same trace. SQLite opens at least two connections on one file, and `SQLITE_BUSY` is reported as `sqlite busy` instead of waiting out `busy_timeout`. A delta-debugging shrinker shortens a failing schedule. `PlantedBug::OverlapSuccess` (also `STASIS_SIM_PLANT=overlap`) is an interleaving-only failure: it stays quiet unless a yielded handler was preempted. Pull-request seeds and the nightly job both run the interleaving set.
 - **Task seam.** Concurrent-pattern joins, the grapheme blocking timeout, and in-flight lease renewal go through `application::runtime::task_seam`. Nothing is installed in production, so those calls still use Tokio. A simulation installs a hook and the same calls become scheduler tasks. While that hook is installed, lifecycle delivery takes the free permit with `try_lock` so Tokio's fair mutex queue cannot stall the single-threaded scheduler. Public pipeline and engine APIs are unchanged.
 
+### Fixed
+
+- Recurring materialization commits the root and cadence together. A failed commit no longer leaves a root behind an unadvanced schedule, and a retry after a lost commit acknowledgment reads the advanced cadence. Existing job and delivery key formats are unchanged. Quiesce old schedulers before upgrade; reconcile any retained legacy leases as described in the recurring jobs guide.
+
 ## [0.17.1] - 2026-12-14
 
 ### Fixed

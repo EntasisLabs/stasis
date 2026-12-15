@@ -259,6 +259,10 @@ impl SqliteSession {
         &self.path
     }
 
+    pub(super) fn shares_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.conn, &other.conn)
+    }
+
     /// Driver-free view of this connection for stores that also run on Durable Objects.
     pub fn executor(&self) -> Arc<dyn SqlExecutor> {
         Arc::new(super::rusqlite_executor::RusqliteExecutor::from_shared(

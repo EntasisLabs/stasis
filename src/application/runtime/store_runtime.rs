@@ -893,23 +893,26 @@ where
         self.enforce_retention(self.clock.now()).await
     }
 
+    /// Coalesce due slots into one root per definition, using the tick as the
+    /// schedule reference. The scheduler ID remains for API compatibility; a
+    /// snapshot compare-and-swap now fences publication rather than a lease.
     pub async fn materialize_recurring(
         &self,
         now: DateTime<Utc>,
-        scheduler_id: &str,
+        _scheduler_id: &str,
     ) -> Result<usize> {
-        let due = self
-            .recurring_store
-            .lease_due(now, scheduler_id, 30)
-            .await?;
-
+        let due = self.recurring_store.list_due(now).await?;
         let mut produced = 0usize;
+        let mut unresolved = Vec::new();
 
-        for mut definition in due {
-            if !definition.enabled {
+        for definition in due {
+            // Only the split-write scheduler persists leases. With a legacy
+            // lease we cannot tell whether its slot was already published.
+            if definition.lease_owner.is_some() || definition.lease_expires_at.is_some() {
+                unresolved.push(definition.id);
                 continue;
             }
-
+            let next = definition.compute_next_run_at(now)?;
             let id = self
                 .id_generator
                 .allocate(&definition.id)
@@ -937,16 +940,27 @@ where
                 backoff_policy: Default::default(),
             };
 
-            self.enqueue(job).await?;
-
-            definition.last_run_at = Some(now);
-            definition.next_run_at = definition.compute_next_run_at(now)?;
-            definition.lease_owner = None;
-            definition.lease_expires_at = None;
-            self.recurring_store.save(definition).await?;
-            produced += 1;
+            if self
+                .job_store
+                .commit_recurring(
+                    &self.recurring_store,
+                    &definition,
+                    job.into_job(),
+                    now,
+                    next,
+                )
+                .await?
+            {
+                produced += 1;
+            }
         }
 
+        if !unresolved.is_empty() {
+            return Err(StasisError::PortFailure(format!(
+                "unresolved legacy lease on recurring definitions [{}]; reconcile pending slots before resuming their scheduling",
+                unresolved.join(", "),
+            )));
+        }
         Ok(produced)
     }
 

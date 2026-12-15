@@ -111,6 +111,10 @@ pub(crate) enum Scope {
     ContinuationsParent(String),
     ContinuationChild(String),
     Recurring(String),
+    RecurringCommit {
+        recurring_id: String,
+        job_id: String,
+    },
     RecurringDue {
         now_ns: i64,
     },
@@ -420,6 +424,14 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
             for row in rows {
                 put_continuation(&mut snap, row.text(0)?)?;
             }
+        }
+        Scope::RecurringCommit {
+            recurring_id,
+            job_id,
+        } => {
+            load_recurring(io, &mut snap, recurring_id)?;
+            load_job(io, &mut snap, job_id)?;
+            load_epoch(io, &mut snap, job_id)?;
         }
         Scope::Recurring(id) => load_recurring(io, &mut snap, id)?,
         Scope::RecurringDue { now_ns } => {
