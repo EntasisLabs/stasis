@@ -299,7 +299,8 @@ wasm-bindgen-test = "0.3"
 # Its path dep on locus-core-rs is patched too, so the workspace does not link
 # a second 0.5.3 copy.
 # grapheme-runtime 0.12.0 pins wasmer 7.2.1 / wasmer-wasix 0.702.1 (object 0.39,
-# ruzstd 0.8.3). The branch uses wasmer 7.6.0 / wasmer-wasix 0.706.0.
+# ruzstd 0.8.3). The branch uses wasmer 7.4.2 / wasmer-wasix 0.704.2, which
+# still declares rustc 1.95. wasmer 7.6.0 requires rustc 1.99.
 # Sibling Grapheme crates are patched from the same commit so path dependencies
 # do not sit beside the crates.io copies.
 [patch.crates-io]
