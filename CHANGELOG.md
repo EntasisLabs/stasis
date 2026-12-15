@@ -7,14 +7,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-15
+
+### Breaking
+
+- **Recurring idempotency key (#52, #54).** A recurring fire is keyed `recurring:{id}:{next_run_at}`. Quiesce schedulers still on 0.17 before upgrade. Reconcile retained legacy leases as described in the recurring jobs guide.
+- **rusqlite 0.37 → 0.43 (#53),** on feature `sqlite`. rusqlite types are in the public API. `enqueue_on` takes `&rusqlite::Transaction`. `enqueue_on_connection` takes `&mut rusqlite::Connection`. `SqliteSession::enqueue_with` and `with_tx` pass `&rusqlite::Transaction` into the caller closure. `SqliteSession::execute`, `query_map`, and `query_opt` take `rusqlite::Params` and `rusqlite::Row`. `RusqliteExecutor::from_shared` takes `Arc<Mutex<rusqlite::Connection>>`. Callers that name those types must depend on rusqlite 0.43. Bundled `libsqlite3-sys` is 0.40.0. `locus-sqlite-adapter` is 0.1.1.
+
 ### Added
 
-- **`stasis-sim` interleaving.** A seeded single-threaded scheduler polls concurrent `process_once`, recover, and cancel calls, including handler and scripted-model yields, in an order chosen by the seed (uniform or PCT). The same seed run twice produces the same trace. SQLite opens at least two connections on one file, and `SQLITE_BUSY` is reported as `sqlite busy` instead of waiting out `busy_timeout`. A delta-debugging shrinker shortens a failing schedule. `PlantedBug::OverlapSuccess` (also `STASIS_SIM_PLANT=overlap`) is an interleaving-only failure: it stays quiet unless a yielded handler was preempted. Pull-request seeds and the nightly job both run the interleaving set.
-- **Task seam.** Concurrent-pattern joins, the grapheme blocking timeout, and in-flight lease renewal go through `application::runtime::task_seam`. Nothing is installed in production, so those calls still use Tokio. A simulation installs a hook and the same calls become scheduler tasks. While that hook is installed, lifecycle delivery takes the free permit with `try_lock` so Tokio's fair mutex queue cannot stall the single-threaded scheduler. Public pipeline and engine APIs are unchanged.
+- **`stasis-sim` interleaving (#51).** A seeded single-threaded scheduler polls concurrent `process_once`, recover, and cancel calls, including handler and scripted-model yields, in an order chosen by the seed (uniform or PCT). The same seed run twice produces the same trace. SQLite opens at least two connections on one file, and `SQLITE_BUSY` is reported as `sqlite busy` instead of waiting out `busy_timeout`. A delta-debugging shrinker shortens a failing schedule. `PlantedBug::OverlapSuccess` (also `STASIS_SIM_PLANT=overlap`) is an interleaving-only failure: it stays quiet unless a yielded handler was preempted. Pull-request seeds and the nightly job both run the interleaving set.
+- **Task seam (#51).** Concurrent-pattern joins, the grapheme blocking timeout, and in-flight lease renewal go through `application::runtime::task_seam`. Nothing is installed in production, so those calls still use Tokio. A simulation installs a hook and the same calls become scheduler tasks. While that hook is installed, lifecycle delivery takes the free permit with `try_lock` so Tokio's fair mutex queue cannot stall the single-threaded scheduler. Public pipeline and engine APIs are unchanged.
+- **Outbox claim (#52).** `claim_pending` takes a soft lease. Settlement checks the claim fence, so a publisher whose lease expired cannot mark a row another worker has claimed.
+- **Enqueue inside the caller's SQLite transaction (#52).** `enqueue_on`, `enqueue_on_connection`, and `SqliteSession::enqueue_with` write the job and its outbox row on a transaction the caller owns. Commit and rollback stay with that caller.
+- **Full jitter on retry backoff (#52).** The delay is drawn from the full backoff window. The simulator seeds the draw so a replay stays deterministic.
+- **Supply-chain checks (#52).** Pull requests run `cargo audit`, `cargo deny check`, gitleaks on the new commits, and fuzz targets for the untrusted parsers.
 
 ### Fixed
 
-- Recurring materialization commits the root and cadence together. A failed commit no longer leaves a root behind an unadvanced schedule, and a retry after a lost commit acknowledgment reads the advanced cadence. The idempotency key is `recurring:{id}:{next_run_at}`. Quiesce old schedulers before upgrade; reconcile any retained legacy leases as described in the recurring jobs guide.
+- **Recurring root and cadence (#54).** Materialization commits the root and the cadence in one transaction. A failed commit no longer leaves a root behind an unadvanced schedule. A retry after a lost commit acknowledgment reads the advanced cadence.
+
+### Changed
+
+- `stasis-rs`, `stasis-rs-macros`, and npm `stasis-wasm` are **0.18.0**. `rust-version` stays **1.94**. The macros crate's public API is unchanged. Its version stays in lockstep with `stasis-rs` because the path dependency is pinned to `stasis-rs-macros` **0.18.0**.
+- **Default features are unchanged from 0.17.** `default = []`. `full` is still the 0.16 host graph, and `native` is still an alias of `full`.
+- **`grapheme-runtime` 0.12.1 (#53).** The direct dependency requires `0.12.1`, so a crates.io resolve cannot pick 0.12.0. That release uses wasmer 7.4.2, wasmer-wasix 0.704, and ruzstd 0.9.1.
+- **`locus-sqlite-adapter` 0.1.1 (#53).** The SQLite feature requires `0.1.1` (rusqlite 0.43, `libsqlite3-sys` 0.40).
+- **Compatible dependency floors (#52).** `serde_json` 1.0.157, `lettre` 0.11.26, `zstd` 0.13.6, `zstd-safe` 7.4.2, `curve25519-dalek` 5.1.0, `rskafka` 0.6, `heapless` 0.9.4, and the current `rustix` line. SurrealDB stays **4.1.0**.
+
+### Security
+
+- `libsqlite3-sys` 0.35.0 and `ruzstd` 0.8.3 are gone (#53). `cargo audit` still reports `crypto-bigint` 0.5.5, `curve25519-dalek` 4.1.3, and `rsa` 0.9.10 through SurrealDB 4.1.0 and `jsonwebtoken` 11. No published SurrealDB release clears them. `cargo deny` also reports `chrono` and `chrono-tz` as unmaintained. This release does not ignore those advisories.
 
 ## [0.17.1] - 2026-12-14
 

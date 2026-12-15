@@ -4,21 +4,22 @@ This workspace already publishes under the `stasis-rs*` names because [`stasis`]
 
 ## What is published
 
-| Crate | Version in tree | Registry (as of 2026-12-14) | Action |
+| Crate | Version in tree | Registry (as of 2026-12-15) | Action |
 | --- | --- | --- | --- |
-| `stasis-rs-macros` | 0.17.1 | crates.io **0.17.0** (published with tag `v0.17.0`). **0.1.0** is an older upload | Publish **0.17.1** first. Do **not** republish 0.1.0 or 0.17.0 |
-| `stasis-rs` | 0.17.1 | crates.io **0.17.0** (published from `0a8468c`, tag `v0.17.0`) | Publish **0.17.1** after macros |
+| `stasis-rs-macros` | 0.18.0 | crates.io **0.17.1** (and **0.17.0**, **0.1.0**) | Publish **0.18.0** first. Do **not** republish older versions |
+| `stasis-rs` | 0.18.0 | crates.io **0.17.1** | Publish **0.18.0** after macros |
 | `stasisd` | 0.1.0 | not published | `publish = false` (workspace binary only) |
-| `stasis-wasm` | 0.17.1 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-11). **0.15.0**, **0.16.0**, and **0.17.0** may not be on npm | Publish npm **0.17.1** (built against kernel 0.17.1) when you choose to. This PR does not publish it |
+| `stasis-wasm` | 0.18.0 | crates.io `publish = false`; npm latest **0.14.0** (checked 2026-12-15; `repository` is `git+https://github.com/EntasisLabs/stasis.git`, directory `stasis-wasm`). **0.15.0** through **0.17.1** are not the npm `latest` | Publish npm **0.18.0** (built against kernel 0.18.0). This PR does not publish it |
 
 Owner of both crates.io packages: [`theelevators`](https://github.com/theelevators) (Tom Vazquez). Publishing requires that account (or a new owner) plus a crates.io API token and 2FA.
 
 ## Ordered publish sequence
 
-1. **`stasis-rs-macros` 0.17.1** — upload first. crates.io already has **0.1.0** and **0.17.0**; do not republish those versions. `stasis-rs` 0.17.1 depends on `stasis-rs-macros = "0.17.1"`.
-2. **`stasis-rs` 0.17.1** — upload second, after macros 0.17.1 is on the index.
+1. **`stasis-rs-macros` 0.18.0** — upload first. crates.io already has **0.1.0**, **0.17.0**, and **0.17.1**; do not republish those versions. `stasis-rs` 0.18.0 depends on `stasis-rs-macros = "0.18.0"`.
+2. **`stasis-rs` 0.18.0** — upload second, after macros 0.18.0 is on the index.
+3. **npm `stasis-wasm` 0.18.0** — after the wasm build below. The Rust crate stays `publish = false`.
 
-The macros crate's public API is unchanged. The version moves with `stasis-rs` because the path dependency is pinned to 0.17.1.
+The macros crate's public API is unchanged. The version moves with `stasis-rs` because the path dependency is pinned to 0.18.0. `stasis-sim`, `stasisd`, and `stasis-demo-host` stay `publish = false` and are not version-bumped.
 
 ## Commands (token required for the real upload)
 
@@ -40,12 +41,12 @@ cargo publish -p stasis-rs-macros
 cargo publish -p stasis-rs
 ```
 
-`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.17.1`. Macros 0.17.1 must be on the index before `stasis-rs` 0.17.1.
+`cargo publish` rewrites the `stasis-macros` path dependency to crates.io `stasis-rs-macros ^0.18.0`. Macros 0.18.0 must be on the index before `stasis-rs` 0.18.0.
 
 To yank a mistaken upload (does not delete; only hides from new resolvers):
 
 ```bash
-cargo yank --vers 0.17.1 stasis-rs
+cargo yank --vers 0.18.0 stasis-rs
 ```
 
 ## Blockers that require the crate owner
@@ -67,6 +68,15 @@ RUSTUP_TOOLCHAIN=stable ./scripts/publish-crates.sh
 ```
 
 `cargo publish --dry-run` packages the crate and builds it from the tarball. It does not upload and does not consume a publish token.
+
+## Dry-run results (2026-12-15, rustc 1.100.1, 0.18.0)
+
+Run with `cargo publish -p <crate> --dry-run --allow-dirty`. No token was used. Nothing was published.
+
+| Crate | Result | Notes |
+| --- | --- | --- |
+| `stasis-rs-macros` 0.18.0 | **dry-run OK** | Packaged 20 files, 39.7KiB (11.1KiB compressed). Verify compile 1.08s. Upload aborted (`--dry-run`). Warns that lockfile copies of `serde`, `serde_derive`, and `serde_core` **1.0.229** are yanked. Those are transitive. |
+| `stasis-rs` 0.18.0 | **blocked on macros** | `cargo publish` and `cargo package --no-verify` both rewrite the path dependency to `stasis-rs-macros ^0.18.0` and resolve it from crates.io. The index has **0.17.1**, **0.17.0**, and **0.1.0**. Packaging stops before the tarball. Publish macros 0.18.0 first, then re-run this dry-run. |
 
 ## Dry-run results (2026-12-14, rustc 1.100.1, 0.17.0)
 
@@ -126,7 +136,9 @@ Scratch files (`showtest.md`, `*.gr`) were not in the tarball. `stasisd` was not
 
 ## npm (`stasis-wasm`)
 
-The registry name `stasis-wasm` is taken by this project. The Rust crate stays `publish = false`. npm **0.14.0** is the latest upload (checked 2026-12-11). This tree's package version is **`stasis-wasm@0.17.1`**, built against kernel `stasis-rs` **0.17.1** with the `locus` feature. Do not upload it from this change; the runbook is the procedure.
+The registry name `stasis-wasm` is taken by this project. `npm view stasis-wasm` on 2026-12-15 reports latest **0.14.0**, repository `git+https://github.com/EntasisLabs/stasis.git`, directory `stasis-wasm`. The Rust crate stays `publish = false`. This tree's package version is **`stasis-wasm@0.18.0`**, built against kernel `stasis-rs` **0.18.0**. Do not upload it from this change; the runbook is the procedure.
+
+There is no GitHub Actions workflow that publishes to npm or crates.io. The build is `stasis-wasm/scripts/build-npm.sh` (invoked by `npm run build`): `cargo build -p stasis-wasm --target wasm32-unknown-unknown --release`, then `wasm-bindgen` **0.2.129** (the `Cargo.lock` version) twice, `--target bundler` into `pkg/` and `--target nodejs` into `pkg-node/`, `--out-name stasis_wasm --typescript`. `pkg/` and `pkg-node/` are gitignored.
 
 `pkg/` and `pkg-node/` are gitignored; they are produced on the machine that publishes. `prepack` / `prepublishOnly` build them if missing, then run the Node smoke test.
 
@@ -157,8 +169,8 @@ CONFIRM_PUBLISH=yes ./scripts/publish-npm.sh --execute
 To unpublish within 72 hours (npm policy; prefer deprecate for anything already downloaded):
 
 ```bash
-npm unpublish stasis-wasm@0.17.1
-npm deprecate stasis-wasm@0.17.1 "reason"
+npm unpublish stasis-wasm@0.18.0
+npm deprecate stasis-wasm@0.18.0 "reason"
 ```
 
 ### Blockers that require you
@@ -167,6 +179,10 @@ npm deprecate stasis-wasm@0.17.1 "reason"
 - **2FA** on that npm account
 - Actual `npm publish` (this repo only dry-runs)
 - `wasm32-unknown-unknown` target and `wasm-bindgen-cli` matching `Cargo.lock` (0.2.129 as of this writing)
+
+## npm dry-run results (2026-12-15, 0.18.0)
+
+`wasm-bindgen` 0.2.129, target `wasm32-unknown-unknown`. `npm run build` finished in 1m 15s (`cargo build -p stasis-wasm --target wasm32-unknown-unknown --release`, then wasm-bindgen `--target bundler` → `pkg/` and `--target nodejs` → `pkg-node/`). `npm test` passed 43 tests. `npm pack --dry-run` and `npm publish --access public --dry-run` both packed `stasis-wasm-0.18.0.tgz`, 22 files, 6.2 MB packed / 22.5 MB unpacked. Publish printed `+ stasis-wasm@0.18.0` and warned that a real publish requires an npm login. Nothing was uploaded.
 
 ## npm dry-run results (2026-10-03, 0.14.0)
 

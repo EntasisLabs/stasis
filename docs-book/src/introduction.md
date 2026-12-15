@@ -6,7 +6,7 @@
 - Audience: Engineer, Architect, Operator
 - Stability: Stable
 - Last Verified: 2026-12-14
-- Verified Against: Stasis 0.17.1
+- Verified Against: Stasis 0.18.0
 
 Stasis is a durable job runtime for Rust. Jobs are plain structs. State lives in memory, SQLite, SurrealDB, or a Cloudflare Durable Object. LLM and agent work is one kind of job, behind the `ai` feature.
 
@@ -29,4 +29,4 @@ This book covers:
 
 ## Scope
 
-This book documents the 0.17.1 runtime. Reference pages marked **Stable** are verified against that tree. SurrealDB is one store among several. The default build does not link it.
+This book documents the 0.18.0 runtime. Reference pages marked **Stable** are verified against that tree. SurrealDB is one store among several. The default build does not link it.

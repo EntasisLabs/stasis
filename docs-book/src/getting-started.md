@@ -23,7 +23,7 @@ Define a job, enqueue it, and run it on the in-memory kernel. The program below 
 
 ```toml
 [dependencies]
-stasis-rs = "0.17"
+stasis-rs = "0.18"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
