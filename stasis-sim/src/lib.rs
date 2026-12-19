@@ -53,7 +53,7 @@ use stasis::ports::outbound::runtime::recurring_store::RecurringStore;
 
 // App-level simulation controls; all remain in this unpublished dev crate.
 pub use clock::SimClock;
-pub use exec::{Exec, Mode, mode_for};
+pub use exec::{DEFAULT_POLL_BUDGET, Exec, ExecStats, Mode, mode_for};
 use faults::Host;
 pub use faults::{ClockFault, CrashKind, FaultPlan, SqlFaultControl};
 pub use interleave::shrink_overlap_plant;
