@@ -1,9 +1,9 @@
 //! Single-threaded scheduler. One seed picks which runnable task is polled.
 //!
-//! A task stays runnable across a [`coop_yield`]: the yield returns `Pending`
+//! A task stays runnable across a [`task_seam::coop_yield`]: the yield returns `Pending`
 //! and the next poll is whichever task the seed selects, so a handler can sit
 //! mid-flight while another worker, a cancel, or a recover runs. Timers park
-//! until the sim clock passes their deadline and something calls [`Exec::wake`].
+//! until the sim clock passes their deadline and something calls [`Exec::wake_timers`].
 
 use std::future::Future;
 use std::pin::Pin;
@@ -74,6 +74,10 @@ impl Exec {
         Self::with_tape(seed, mode, clock, None)
     }
 
+    /// Replay recorded choices against the sorted runnable set. A short tape
+    /// defaults to choice zero; out-of-range entries are reduced modulo the
+    /// runnable count (intentional for shrinking). Compare choices and traces
+    /// for exact replay; this is not strict validation of changed scenarios.
     pub fn replay(seed: u64, mode: Mode, clock: Arc<SimClock>, tape: Vec<u64>) -> Self {
         Self::with_tape(seed, mode, clock, Some(tape))
     }
@@ -156,6 +160,33 @@ impl Exec {
         }
     }
 
+    /// Drive runnable tasks with Stasis' cooperative hooks installed only for
+    /// this synchronous call. Call from one thread, outside simulated tasks.
+    /// Idle can mean parked, not completed; inspect [`Self::pending_tasks`].
+    pub fn drive(&self) -> Result<(), String> {
+        let _guard = task_seam::install(Arc::new(self.clone()));
+        self.run_until_idle()
+    }
+
+    /// Advance the shared virtual clock and wake parked timers before driving.
+    /// No real time elapses and no tasks are polled by this call.
+    pub fn advance(&self, secs: i64) {
+        self.clock.advance(secs);
+        self.wake_timers();
+    }
+
+    /// Number of unfinished tasks, including tasks waiting on timers or other tasks.
+    pub fn pending_tasks(&self) -> usize {
+        let inner = self.inner.lock().expect("sched");
+        inner
+            .tasks
+            .iter()
+            .chain(&inner.inbox)
+            .filter(|task| !task.done)
+            .count()
+    }
+
+    /// Poll runnable tasks. Low-level callers must install the seam themselves.
     pub fn run_until_idle(&self) -> Result<(), String> {
         const CAP: u32 = 100_000;
         loop {

@@ -12,8 +12,13 @@ pub struct SimClock {
 
 impl SimClock {
     pub fn new() -> Arc<Self> {
+        Self::starting_at(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap())
+    }
+
+    /// Create a clock at an explicit scenario epoch.
+    pub fn starting_at(base: DateTime<Utc>) -> Arc<Self> {
         Arc::new(Self {
-            base: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+            base,
             secs: AtomicI64::new(0),
         })
     }
