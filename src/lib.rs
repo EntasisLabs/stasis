@@ -307,12 +307,28 @@ pub mod sdk_prelude_ext {
     pub use crate::sdk::runtime_sdk::RuntimeStatsSnapshot;
 }
 
+/// Composable tool wrappers, invocation context, and tool registry primitives.
+pub mod tool_prelude {
+    pub use crate::application::orchestration::tool_context::{
+        ToolCancellation, ToolCancellationHandle, ToolContext,
+    };
+    pub use crate::application::orchestration::tool_registry::{
+        InMemoryToolRegistry, StasisTool, Tool, ToolBundle, ToolMetadata, ToolRegistry,
+        ToolRegistryBuilder, ToolSet,
+    };
+    pub use crate::application::orchestration::tools::{
+        DynamicTool, FunctionTool, IntoToolError, StatefulTool,
+    };
+    pub use stasis_macros::stasis_tool;
+}
+
 /// Re-exported minimal public API surface for common Stasis consumers.
 pub mod prelude {
     pub use crate::async_trait;
     pub use crate::memory_prelude::*;
     pub use crate::runtime_prelude::*;
     pub use crate::sdk_prelude::*;
+    pub use crate::tool_prelude::*;
 }
 
 /// Environment and secrets configuration helpers.

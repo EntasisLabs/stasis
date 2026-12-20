@@ -198,13 +198,14 @@ pub fn stasis_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
         #[derive(Clone, Copy, Debug, Default)]
         pub struct #struct_name;
 
-        #[#crate_path::macro_support::async_trait::async_trait]
+        #[cfg_attr(not(target_arch = "wasm32"), #crate_path::macro_support::async_trait::async_trait)]
+        #[cfg_attr(target_arch = "wasm32", #crate_path::macro_support::async_trait::async_trait(?Send))]
         impl #crate_path::application::orchestration::tool_registry::StasisTool for #struct_name {
-            fn name(&self) -> &'static str {
+            fn name(&self) -> &str {
                 #tool_name
             }
 
-            fn description(&self) -> ::core::option::Option<&'static str> {
+            fn description(&self) -> ::core::option::Option<&str> {
                 #description_expr
             }
 

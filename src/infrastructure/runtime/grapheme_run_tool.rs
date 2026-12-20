@@ -18,13 +18,14 @@ impl GraphemeRunTool {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl StasisTool for GraphemeRunTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "grapheme_run"
     }
 
-    fn description(&self) -> Option<&'static str> {
+    fn description(&self) -> Option<&str> {
         Some("Compile and execute a Grapheme workflow (wasm-safe stdlib: core/json/csv/yaml/html)")
     }
 

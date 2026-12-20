@@ -140,13 +140,14 @@ impl JobConsumer<PingJob> for PingConsumer {
 
 struct EchoTool;
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl StasisTool for EchoTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "echo"
     }
 
-    fn description(&self) -> Option<&'static str> {
+    fn description(&self) -> Option<&str> {
         Some("Echo JSON input back to the caller")
     }
 
@@ -186,10 +187,10 @@ impl HostJsTool {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[async_trait]
+#[async_trait(?Send)]
 impl StasisTool for HostJsTool {
-    fn name(&self) -> &'static str {
-        "wasm_host_tool"
+    fn name(&self) -> &str {
+        &self.tool_name
     }
 
     async fn invoke(&self, input: Value) -> StasisResult<Value> {
@@ -301,8 +302,8 @@ fn host_tool_failure(tool_name: &str, code: &str, message: impl Into<String>) ->
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl StasisTool for HostJsTool {
-    fn name(&self) -> &'static str {
-        "wasm_host_tool"
+    fn name(&self) -> &str {
+        &self.tool_name
     }
 
     async fn invoke(&self, _input: Value) -> StasisResult<Value> {

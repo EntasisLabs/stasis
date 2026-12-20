@@ -94,11 +94,11 @@ mod tests {
 
     #[async_trait]
     impl StasisTool for EchoTool {
-        fn name(&self) -> &'static str {
+        fn name(&self) -> &str {
             "echo_upper"
         }
 
-        fn description(&self) -> Option<&'static str> {
+        fn description(&self) -> Option<&str> {
             Some("uppercases")
         }
 
@@ -118,7 +118,7 @@ mod tests {
 
     #[async_trait]
     impl StasisTool for BounceTool {
-        fn name(&self) -> &'static str {
+        fn name(&self) -> &str {
             "bounce"
         }
 

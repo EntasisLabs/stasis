@@ -16,6 +16,8 @@ pub mod runtime_job_payloads;
 pub mod runtime_workflow_job_builder;
 #[cfg(feature = "llm-genai")]
 pub mod sequential_pattern_pipeline;
+pub mod tool_context;
 #[cfg(feature = "llm-chat")]
 pub mod tool_loop_pipeline;
 pub mod tool_registry;
+pub mod tools;
