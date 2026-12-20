@@ -322,3 +322,359 @@ fn to_pascal_case(value: &str) -> String {
         output
     }
 }
+
+/// Derives [`StasisJob`](stasis::domain::runtime::typed_contract::StasisJob) for a
+/// serializable struct using `#[stasis_job(...)]` attributes.
+///
+/// Supported attributes:
+/// - `name = "example.generate_report"` (required)
+/// - `version = 1` (optional, defaults to `1`)
+/// - `output = ReportResult` (optional, defaults to `()`)
+/// - `description = "..."` (optional)
+/// - `queue = "..."` (optional)
+/// - `priority = 100` (optional)
+/// - `max_attempts = 3` (optional)
+/// - `timeout_secs = 60` (optional)
+/// - `input_schema = true` (optional; requires `schemars::JsonSchema` on `Self`)
+/// - `output_schema = true` (optional; requires `schemars::JsonSchema` on `Output`)
+/// - `schema = true` (optional shorthand enabling both `input_schema` and `output_schema`)
+/// - `crate_path = "stasis"` (optional, defaults to `"stasis"`)
+#[proc_macro_derive(StasisJob, attributes(stasis_job))]
+pub fn derive_stasis_job(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    let ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let mut name: Option<LitStr> = None;
+    let mut version: Option<u32> = None;
+    let mut output_ty: Option<Type> = None;
+    let mut description: Option<LitStr> = None;
+    let mut queue: Option<LitStr> = None;
+    let mut priority: Option<i32> = None;
+    let mut max_attempts: Option<u32> = None;
+    let mut timeout_secs: Option<u64> = None;
+    let mut input_schema_enabled = false;
+    let mut output_schema_enabled = false;
+    let mut crate_path_literal: Option<LitStr> = None;
+
+    for attr in &input.attrs {
+        if !attr.path().is_ident("stasis_job") {
+            continue;
+        }
+        let parsed = attr.parse_args_with(
+            Punctuated::<MetaNameValue, syn::Token![,]>::parse_terminated,
+        );
+        let args = match parsed {
+            Ok(args) => args,
+            Err(err) => return err.to_compile_error().into(),
+        };
+
+        for arg in args {
+            if arg.path.is_ident("name") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(value),
+                        ..
+                    }) => name = Some(value),
+                    _ => {
+                        return syn::Error::new_spanned(arg.value, "name must be a string literal")
+                            .to_compile_error()
+                            .into();
+                    }
+                }
+            } else if arg.path.is_ident("version") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Int(value),
+                        ..
+                    }) => match value.base10_parse::<u32>() {
+                        Ok(v) => version = Some(v),
+                        Err(err) => return err.to_compile_error().into(),
+                    },
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "version must be a u32 integer literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("output") {
+                let ty_tokens = quote! { #arg.value };
+                let _ = ty_tokens;
+                let expr = arg.value;
+                match syn::parse2::<Type>(quote! { #expr }) {
+                    Ok(ty) => output_ty = Some(ty),
+                    Err(err) => {
+                        return syn::Error::new_spanned(
+                            expr,
+                            format!("output must be a valid Rust type: {err}"),
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("description") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(value),
+                        ..
+                    }) => description = Some(value),
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "description must be a string literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("queue") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(value),
+                        ..
+                    }) => queue = Some(value),
+                    _ => {
+                        return syn::Error::new_spanned(arg.value, "queue must be a string literal")
+                            .to_compile_error()
+                            .into();
+                    }
+                }
+            } else if arg.path.is_ident("priority") {
+                match &arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Int(value),
+                        ..
+                    }) => match value.base10_parse::<i32>() {
+                        Ok(v) => priority = Some(v),
+                        Err(err) => return err.to_compile_error().into(),
+                    },
+                    Expr::Unary(syn::ExprUnary {
+                        op: syn::UnOp::Neg(_),
+                        expr,
+                        ..
+                    }) => match expr.as_ref() {
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Int(value),
+                            ..
+                        }) => match value.base10_parse::<i32>() {
+                            Ok(v) => priority = Some(-v),
+                            Err(err) => return err.to_compile_error().into(),
+                        },
+                        _ => {
+                            return syn::Error::new_spanned(
+                                &arg.value,
+                                "priority must be an i32 integer literal",
+                            )
+                            .to_compile_error()
+                            .into();
+                        }
+                    },
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "priority must be an i32 integer literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("max_attempts") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Int(value),
+                        ..
+                    }) => match value.base10_parse::<u32>() {
+                        Ok(v) => max_attempts = Some(v),
+                        Err(err) => return err.to_compile_error().into(),
+                    },
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "max_attempts must be a u32 integer literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("timeout_secs") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Int(value),
+                        ..
+                    }) => match value.base10_parse::<u64>() {
+                        Ok(v) => timeout_secs = Some(v),
+                        Err(err) => return err.to_compile_error().into(),
+                    },
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "timeout_secs must be a u64 integer literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("input_schema") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Bool(value),
+                        ..
+                    }) => input_schema_enabled = value.value,
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "input_schema must be a bool literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("output_schema") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Bool(value),
+                        ..
+                    }) => output_schema_enabled = value.value,
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "output_schema must be a bool literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("schema") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Bool(value),
+                        ..
+                    }) => {
+                        input_schema_enabled = value.value;
+                        output_schema_enabled = value.value;
+                    }
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "schema must be a bool literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else if arg.path.is_ident("crate_path") {
+                match arg.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(value),
+                        ..
+                    }) => crate_path_literal = Some(value),
+                    _ => {
+                        return syn::Error::new_spanned(
+                            arg.value,
+                            "crate_path must be a string literal",
+                        )
+                        .to_compile_error()
+                        .into();
+                    }
+                }
+            } else {
+                return syn::Error::new_spanned(
+                    arg.path,
+                    "unsupported stasis_job attribute key (expected: name, version, output, description, queue, priority, max_attempts, timeout_secs, input_schema, output_schema, schema, crate_path)",
+                )
+                .to_compile_error()
+                .into();
+            }
+        }
+    }
+
+    let Some(name) = name else {
+        return syn::Error::new_spanned(
+            ident,
+            "missing required #[stasis_job(name = \"...\")] attribute",
+        )
+        .to_compile_error()
+        .into();
+    };
+    let version = version.unwrap_or(1);
+    let output_ty = output_ty.unwrap_or_else(|| syn::parse_quote! { () });
+    let crate_path_lit =
+        crate_path_literal.unwrap_or_else(|| LitStr::new("stasis", ident.span()));
+    let crate_path = match syn::parse_str::<syn::Path>(&crate_path_lit.value()) {
+        Ok(path) => path,
+        Err(err) => return err.to_compile_error().into(),
+    };
+
+    let mut decl_chain = quote! {
+        #crate_path::domain::runtime::typed_contract::JobDeclaration::default()
+    };
+    if let Some(q) = queue {
+        decl_chain = quote! { #decl_chain.queue(#q) };
+    }
+    if let Some(p) = priority {
+        decl_chain = quote! { #decl_chain.priority(#p) };
+    }
+    if let Some(attempts) = max_attempts {
+        decl_chain = quote! {
+            #decl_chain.retry(#crate_path::domain::runtime::typed_contract::RetryPolicy::exponential(#attempts))
+        };
+    }
+    if let Some(secs) = timeout_secs {
+        decl_chain = quote! { #decl_chain.timeout(::core::time::Duration::from_secs(#secs)) };
+    }
+    if let Some(ref desc) = description {
+        decl_chain = quote! { #decl_chain.description(#desc) };
+    }
+
+    let description_fn = match description {
+        Some(desc) => quote! {
+            fn description() -> ::core::option::Option<&'static str> {
+                ::core::option::Option::Some(#desc)
+            }
+        },
+        None => quote! {},
+    };
+
+    let input_schema_fn = if input_schema_enabled {
+        quote! {
+            fn input_schema() -> ::core::option::Option<#crate_path::macro_support::serde_json::Value> {
+                let schema = #crate_path::macro_support::schemars::schema_for!(Self);
+                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let output_schema_fn = if output_schema_enabled {
+        quote! {
+            fn output_schema() -> ::core::option::Option<#crate_path::macro_support::serde_json::Value> {
+                let schema = #crate_path::macro_support::schemars::schema_for!(#output_ty);
+                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let expanded = quote! {
+        impl #impl_generics #crate_path::domain::runtime::typed_contract::StasisJob for #ident #ty_generics #where_clause {
+            const NAME: &'static str = #name;
+            const VERSION: u32 = #version;
+            type Output = #output_ty;
+
+            fn declaration() -> #crate_path::domain::runtime::typed_contract::JobDeclaration {
+                #decl_chain
+            }
+
+            #description_fn
+            #input_schema_fn
+            #output_schema_fn
+        }
+    };
+
+    expanded.into()
+}

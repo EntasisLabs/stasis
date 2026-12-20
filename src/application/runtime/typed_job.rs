@@ -94,9 +94,33 @@ where
             }
         };
 
+        if envelope.version != T::VERSION {
+            return Ok(JobExecutionOutcome::FatalFailure {
+                message: format!(
+                    "contract version mismatch for '{}': job payload is version {}, consumer expects version {}",
+                    T::NAME,
+                    envelope.version,
+                    T::VERSION
+                ),
+                execution_id: Some(job.id.clone()),
+                diagnostics: Some(
+                    serde_json::json!({
+                        "status": "failure",
+                        "guardrail_code": "POLICY_VIOLATION",
+                        "policy_reason": format!(
+                            "contract version mismatch: expected {}, got {}",
+                            T::VERSION,
+                            envelope.version
+                        ),
+                    })
+                    .to_string(),
+                ),
+            });
+        }
+
         match self.handler.consume(envelope.payload, ctx).await {
             Ok(output) => {
-                let diagnostics = serialize_output(&output);
+                let diagnostics = serialize_output(&output)?;
                 Ok(JobExecutionOutcome::Success {
                     output_provenance: Some(
                         crate::domain::runtime::provenance::ProvenanceRef::cas(
@@ -158,12 +182,23 @@ where
     }
 }
 
-fn serialize_output<T: Serialize>(output: &T) -> String {
+fn serialize_output<T: Serialize>(output: &T) -> Result<String> {
     serde_json::to_string(&serde_json::json!({
         "status": "success",
         "output": output,
     }))
-    .unwrap_or_else(|_| "{\"status\":\"success\"}".to_string())
+    .map_err(|err| StasisError::PortFailure(format!("serialize typed job output: {err}")))
+}
+
+/// Decodes a typed job's output `O` from the JSON diagnostics persisted by [`TypedJobHandler`].
+pub fn decode_typed_output<O: DeserializeOwned>(diagnostics: &str) -> Result<O> {
+    let envelope: serde_json::Value = serde_json::from_str(diagnostics)
+        .map_err(|err| StasisError::PortFailure(format!("parse typed job output envelope: {err}")))?;
+    let output_value = envelope.get("output").cloned().ok_or_else(|| {
+        StasisError::PortFailure("typed job output envelope is missing 'output' field".into())
+    })?;
+    serde_json::from_value(output_value)
+        .map_err(|err| StasisError::PortFailure(format!("decode typed job output: {err}")))
 }
 
 pub fn encode_typed_payload<T: StasisJob>(payload: &T) -> Result<String> {

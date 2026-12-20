@@ -319,7 +319,49 @@ impl RuntimeSdk {
         }
     }
 
-    /// Registers a typed job consumer.
+    /// Registers a portable typed job contract without registering a local executable consumer.
+    ///
+    /// Suitable for distributed producers that declare and discover contracts without hosting
+    /// workers. Equivalent repeated registration is idempotent; incompatible definitions under
+    /// the same `(name, version)` fail with [`crate::domain::errors::StasisError::ContractConflict`].
+    pub fn register_job<T: StasisJob>(&self) -> Result<()> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.register_job::<T>(),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.register_job::<T>(),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.register_job::<T>(),
+        }
+    }
+
+    /// Registers a portable typed job contract, automatically populating JSON Schema for `T`
+    /// when [`StasisJob::input_schema`] returns `None`.
+    pub fn register_job_with_schema<T: StasisJob + schemars::JsonSchema>(&self) -> Result<()> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.register_job_with_schema::<T>(),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.register_job_with_schema::<T>(),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.register_job_with_schema::<T>(),
+        }
+    }
+
+    /// Registers an explicit portable [`crate::domain::runtime::typed_contract::JobContract`]
+    /// without attaching a local consumer.
+    pub fn register_job_contract(
+        &self,
+        contract: crate::domain::runtime::typed_contract::JobContract,
+    ) -> Result<()> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.register_job_contract(contract),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.register_job_contract(contract),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.register_job_contract(contract),
+        }
+    }
+
+    /// Registers a typed job consumer and associates it with its versioned contract declaration.
     pub fn register_consumer<T, H>(&self, handler: H) -> Result<()>
     where
         T: StasisJob,
@@ -331,6 +373,33 @@ impl RuntimeSdk {
             RuntimeComposition::Surreal(rt) => rt.register_consumer(handler),
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => rt.register_consumer(handler),
+        }
+    }
+
+    /// Explicitly replaces an existing typed consumer for `(T::NAME, T::VERSION)` while
+    /// validating contract compatibility.
+    pub fn replace_consumer<T, H>(&self, handler: H) -> Result<()>
+    where
+        T: StasisJob,
+        H: JobConsumer<T> + 'static,
+    {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.replace_consumer(handler),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.replace_consumer(handler),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.replace_consumer(handler),
+        }
+    }
+
+    /// Returns a read-only view of registered job contracts and local consumer availability.
+    pub fn jobs(&self) -> crate::application::runtime::job_registry::JobRegistryView {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.jobs(),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.jobs(),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.jobs(),
         }
     }
 

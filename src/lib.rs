@@ -54,7 +54,7 @@ pub mod ports;
 pub mod sdk;
 pub mod workload_cache;
 
-pub use stasis_macros::stasis_tool;
+pub use stasis_macros::{StasisJob, stasis_tool};
 
 /// README examples. Compiled by `cargo test --doc` and omitted from rustdoc output.
 #[cfg(doctest)]
@@ -149,6 +149,7 @@ pub mod runtime_prelude {
         ContinuationBuilder, ContinuationReceipt,
     };
     pub use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, StaleRecoverReport};
+    pub use crate::application::runtime::job_registry::JobRegistryView;
     pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
     pub use crate::application::runtime::runtime_factory::{
         RuntimeBackend, RuntimeComposition, RuntimeFactory, SurrealAuth,
@@ -174,8 +175,9 @@ pub mod runtime_prelude {
     };
     pub use crate::domain::runtime::step::LoseStepCommit;
     pub use crate::domain::runtime::typed_contract::{
-        JobDeclaration, RetryPolicy, StasisEvent, StasisJob,
+        JobContract, JobDeclaration, RegisteredJobContract, RetryPolicy, StasisEvent, StasisJob,
     };
+    pub use stasis_macros::StasisJob;
 }
 
 /// Extended runtime imports including orchestration payloads, endpoint routing, and store adapters.

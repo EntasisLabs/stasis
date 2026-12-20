@@ -31,6 +31,7 @@ pub mod job_context;
 pub mod job_continuation;
 pub mod job_handler;
 pub mod job_lifecycle;
+pub mod job_registry;
 pub mod memory_aggregate_job_handler;
 pub mod memory_evict_job_handler;
 pub mod memory_find_job_handler;
