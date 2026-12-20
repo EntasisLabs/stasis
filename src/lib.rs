@@ -54,7 +54,7 @@ pub mod ports;
 pub mod sdk;
 pub mod workload_cache;
 
-pub use stasis_macros::stasis_tool;
+pub use stasis_macros::{StasisJob, stasis_tool};
 
 /// README examples. Compiled by `cargo test --doc` and omitted from rustdoc output.
 #[cfg(doctest)]
@@ -73,6 +73,9 @@ mod book_guides {
 
     guide!(getting_started, "../docs-book/src/getting-started.md");
     guide!(defining_jobs, "../docs-book/src/defining-jobs.md");
+    guide!(typed_job_identity, "../docs-book/src/typed-job-identity.md");
+    guide!(job_contracts, "../docs-book/src/job-contracts.md");
+    guide!(composable_tools, "../docs-book/src/composable-tools.md");
     guide!(scheduling, "../docs-book/src/scheduling.md");
     guide!(continuations, "../docs-book/src/continuations.md");
     guide!(waits_and_signals, "../docs-book/src/waits-and-signals.md");
@@ -148,7 +151,9 @@ pub mod runtime_prelude {
     pub use crate::application::runtime::job_continuation::{
         ContinuationBuilder, ContinuationReceipt,
     };
+    pub use crate::application::runtime::job_handle::{JobHandle, JobOutcome, JobWaitOutcome};
     pub use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, StaleRecoverReport};
+    pub use crate::application::runtime::job_registry::JobRegistryView;
     pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
     pub use crate::application::runtime::runtime_factory::{
         RuntimeBackend, RuntimeComposition, RuntimeFactory, SurrealAuth,
@@ -162,7 +167,7 @@ pub mod runtime_prelude {
     pub use crate::domain::runtime::inbound_trigger::{
         InboundAccept, InboundDisposition, InboundProtocol,
     };
-    pub use crate::domain::runtime::job::{BackoffPolicy, JobState, NewJob};
+    pub use crate::domain::runtime::job::{BackoffPolicy, JobId, JobState, NewJob, validate_job_id};
     pub use crate::domain::runtime::job_continuation::ContinuationTrigger;
     pub use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
     pub use crate::domain::runtime::provenance::{
@@ -174,8 +179,9 @@ pub mod runtime_prelude {
     };
     pub use crate::domain::runtime::step::LoseStepCommit;
     pub use crate::domain::runtime::typed_contract::{
-        JobDeclaration, RetryPolicy, StasisEvent, StasisJob,
+        JobContract, JobDeclaration, RegisteredJobContract, RetryPolicy, StasisEvent, StasisJob,
     };
+    pub use stasis_macros::StasisJob;
 }
 
 /// Extended runtime imports including orchestration payloads, endpoint routing, and store adapters.
@@ -305,12 +311,29 @@ pub mod sdk_prelude_ext {
     pub use crate::sdk::runtime_sdk::RuntimeStatsSnapshot;
 }
 
+/// Composable tool wrappers, invocation context, and tool registry primitives.
+pub mod tool_prelude {
+    pub use crate::application::orchestration::tool_context::{
+        ToolCancellation, ToolCancellationHandle, ToolContext,
+    };
+    pub use crate::application::orchestration::tool_registry::{
+        InMemoryToolRegistry, StasisTool, Tool, ToolBundle, ToolMetadata, ToolRegistry,
+        ToolRegistryBuilder, ToolSet,
+    };
+    pub use crate::application::orchestration::tools::{
+        DynamicTool, FunctionTool, IntoToolError, StatefulTool,
+    };
+    pub use crate::sdk::job_tool::{JobExecutionMode, JobTool, JobToolAdmissionPolicy};
+    pub use stasis_macros::stasis_tool;
+}
+
 /// Re-exported minimal public API surface for common Stasis consumers.
 pub mod prelude {
     pub use crate::async_trait;
     pub use crate::memory_prelude::*;
     pub use crate::runtime_prelude::*;
     pub use crate::sdk_prelude::*;
+    pub use crate::tool_prelude::*;
 }
 
 /// Environment and secrets configuration helpers.

@@ -197,6 +197,24 @@ impl JobContext {
         self
     }
 
+    /// Returns the durable job's distributed trace identifier.
+    pub fn trace_id(&self) -> &str {
+        &self.job.trace_id
+    }
+
+    /// Creates a [`ToolContext`](crate::application::orchestration::tool_context::ToolContext)
+    /// propagating this job's identity, correlation, causation, trace ID, deadline, and
+    /// cooperative cancellation channel.
+    pub fn tool_context(
+        &self,
+        invocation_id: impl Into<String>,
+    ) -> crate::application::orchestration::tool_context::ToolContext {
+        crate::application::orchestration::tool_context::ToolContext::from_job_context(
+            invocation_id,
+            self,
+        )
+    }
+
     /// The explicitly configured workload cache, if present. No jobs are cached automatically.
     pub fn workload_cache(&self) -> Option<&WorkloadCache> {
         self.workload_cache.as_ref()

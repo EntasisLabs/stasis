@@ -314,18 +314,32 @@ impl JobStore for SurrealJobStore {
         SurrealJobStore::mark_lifecycle_delivered(self, key, digest).await
     }
     async fn insert(&self, job: Job) -> Result<()> {
+        let job_id = job.id.clone();
         let record = Self::new_job_record(job)?;
         self.initialize_execution_schema().await?;
-        self.db
+        let response = self
+            .db
             .query(format!("BEGIN TRANSACTION; {INSERT_JOB} COMMIT TRANSACTION;"))
             .bind(("generation_table", format!("{}_execution_generation", self.table)))
             .bind(("table", self.table.clone()))
             .bind(("id", record.job_id.clone()))
             .bind(("data", record))
             .await
-            .map_err(|e| Self::port_err("insert job", e))?
-            .check()
-            .map_err(|e| Self::port_err("insert job", e))?;
+            .map_err(|e| {
+                if Self::already_exists_message(&e) {
+                    StasisError::JobConflict(format!("job already exists: '{job_id}'"))
+                } else {
+                    Self::port_err("insert job", e)
+                }
+            })?;
+        if let Some(err) = Self::collect_response_errors(response) {
+            if Self::already_exists_message(&err) {
+                return Err(StasisError::JobConflict(format!(
+                    "job already exists: '{job_id}'"
+                )));
+            }
+            return Err(Self::port_err("insert job", err));
+        }
 
         Ok(())
     }
@@ -745,17 +759,33 @@ COMMIT TRANSACTION;
         Self::decision(response)
     }
     async fn get(&self, id: &str) -> Result<Option<Job>> {
-        let mut response = self
+        let mut response = match self
             .db
             .query("SELECT * FROM type::record($table, $id)")
             .bind(("table", self.table.clone()))
             .bind(("id", id.to_string()))
             .await
-            .map_err(|e| Self::port_err("get job", e))?;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(None);
+                }
+                return Err(Self::port_err("get job", err));
+            }
+        };
 
-        let row: Option<JobRecord> = response
-            .take(0)
-            .map_err(|e| Self::port_err("decode job", e))?;
+        let row: Option<JobRecord> = match response.take(0) {
+            Ok(row) => row,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(None);
+                }
+                return Err(Self::port_err("decode job", err));
+            }
+        };
 
         row.map(Job::try_from).transpose()
     }
@@ -858,8 +888,9 @@ COMMIT TRANSACTION;
     async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
         let mut response = self
             .db
-            .query("SELECT * FROM type::table($table)")
+            .query("SELECT * FROM type::table($table) WHERE idempotency_key = $key")
             .bind(("table", self.table.clone()))
+            .bind(("key", key.to_string()))
             .await
             .map_err(|e| Self::port_err("find idempotency key", e))?;
         let rows: Vec<JobRecord> = match response.take(0) {
@@ -877,17 +908,45 @@ COMMIT TRANSACTION;
         jobs.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(jobs.into_iter().next())
     }
+    async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> {
+        self.submit_job(crate::domain::runtime::job::JobSubmission::new(
+            job, false, true,
+        ))
+        .await
+    }
+    async fn submit_job(
+        &self,
+        submission: crate::domain::runtime::job::JobSubmission,
+    ) -> Result<String> {
+        SurrealJobStore::submit_job_atomic(self, submission).await
+    }
     async fn list_by_state(&self, state: JobState) -> Result<Vec<Job>> {
-        let mut response = self
+        let mut response = match self
             .db
             .query("SELECT * FROM type::table($table)")
             .bind(("table", self.table.clone()))
             .await
-            .map_err(|e| Self::port_err("list jobs by state", e))?;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(Vec::new());
+                }
+                return Err(Self::port_err("list jobs by state", err));
+            }
+        };
 
-        let rows: Vec<JobRecord> = response
-            .take(0)
-            .map_err(|e| Self::port_err("decode jobs by state", e))?;
+        let rows: Vec<JobRecord> = match response.take(0) {
+            Ok(rows) => rows,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(Vec::new());
+                }
+                return Err(Self::port_err("decode jobs by state", err));
+            }
+        };
 
         let mut jobs = Vec::new();
         for row in rows {
@@ -943,14 +1002,16 @@ COMMIT TRANSACTION;
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {
+        self.initialize_execution_schema().await?;
         self.ensure_step_tables().await?;
-        let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE state IN ['succeeded','failed','dead_letter','canceled'] RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
-            .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("id",id.to_string()))
+        let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE state IN ['succeeded','failed','dead_letter','canceled'] RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table($idem_table) WHERE job_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
+            .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("idem_table",self.idempotency_table())).bind(("id",id.to_string()))
             .await.map_err(|e|Self::port_err("atomic delete",e))?;
         Ok(Self::decision(response)? == CommitResult::Committed)
     }
 
     async fn prune_terminal_before(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+        self.initialize_execution_schema().await?;
         self.ensure_step_tables().await?;
         let mut response = self
             .db
@@ -972,8 +1033,8 @@ COMMIT TRANSACTION;
             );
             let old_enough = job.finished_at.map(|t| t <= cutoff).unwrap_or(false);
             if terminal && old_enough {
-                let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE version = $version AND execution_epoch = $epoch AND (incarnation ?? 0) = $incarnation AND state IN ['succeeded','failed','dead_letter','canceled'] AND finished_at <= $cutoff RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
-                    .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("id",row.job_id)).bind(("version",job.version)).bind(("epoch",job.execution_epoch)).bind(("incarnation",job.incarnation)).bind(("cutoff",cutoff))
+                let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE version = $version AND execution_epoch = $epoch AND (incarnation ?? 0) = $incarnation AND state IN ['succeeded','failed','dead_letter','canceled'] AND finished_at <= $cutoff RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table($idem_table) WHERE job_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
+                    .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("idem_table",self.idempotency_table())).bind(("id",row.job_id)).bind(("version",job.version)).bind(("epoch",job.execution_epoch)).bind(("incarnation",job.incarnation)).bind(("cutoff",cutoff))
                     .await.map_err(|e|Self::port_err("atomic retention prune",e))?;
                 if Self::decision(response)? != CommitResult::Committed {
                     continue;
@@ -1350,11 +1411,16 @@ impl SurrealJobStore {
         Ok(())
     }
 
+    fn idempotency_table(&self) -> String {
+        format!("{}_idempotency", self.table)
+    }
+
     pub async fn initialize_execution_schema(&self) -> Result<()> {
         let names = [
             self.table.clone(),
             self.receipt_table(),
             self.cleanup_table(),
+            self.idempotency_table(),
             format!("{}_execution_generation", self.table),
             format!("{}_execution_staged", self.table),
             "job_attempt".into(),
@@ -1704,7 +1770,7 @@ impl SurrealJobStore {
             Err(err) if Self::already_exists_message(&err) => {}
             Err(err) => return Err(Self::port_err("admit inbound", err)),
             Ok(response) => {
-                if let Err(err) = response.check()
+                if let Some(err) = Self::collect_response_errors(response)
                     && !Self::already_exists_message(&err)
                 {
                     return Err(Self::port_err("admit inbound", err));
@@ -1714,6 +1780,11 @@ impl SurrealJobStore {
 
         let stored = self.read_inbound_receipt(&receipt_id).await?;
         let Some(stored) = stored else {
+            if self.get(&offered_id).await?.is_some() {
+                return Err(StasisError::JobConflict(format!(
+                    "job already exists: '{offered_id}'"
+                )));
+            }
             return Err(Self::port_err(
                 "admit inbound",
                 "receipt was not readable after commit",
@@ -1742,6 +1813,178 @@ impl SurrealJobStore {
             disposition,
             job_id: stored.job_id,
         })
+    }
+
+    pub async fn submit_job_atomic(
+        &self,
+        submission: crate::domain::runtime::job::JobSubmission,
+    ) -> Result<String> {
+        use crate::domain::runtime::job::{check_submission_equivalence, validate_job_id};
+        use crate::infrastructure::runtime::surreal_inbound_trigger_store::receipt_record_id;
+
+        validate_job_id(&submission.job.id)?;
+        let record = Self::new_job_record(submission.job.clone())?;
+        self.initialize_execution_schema().await?;
+
+        let idem_record_id = receipt_record_id(&submission.job.idempotency_key);
+        let idem_table = self.idempotency_table();
+        let generation_table = format!("{}_execution_generation", self.table);
+
+        #[derive(Clone, Debug, Serialize, SurrealValue)]
+        struct IdempotencyClaim {
+            idempotency_key: String,
+            job_id: String,
+        }
+
+        for attempt in 0..8 {
+            let claim = IdempotencyClaim {
+                idempotency_key: submission.job.idempotency_key.clone(),
+                job_id: submission.job.id.clone(),
+            };
+            let result = if submission.explicit_idempotency_key {
+                let sql = format!(
+                    "BEGIN TRANSACTION; \
+                     LET $legacy = SELECT * FROM type::table($table) WHERE idempotency_key = $idem_key LIMIT 1; \
+                     IF array::len($legacy) > 0 {{ THROW 'idempotency key already exists'; }}; \
+                     CREATE type::record($idem_table, $idem_record_id) CONTENT $claim; \
+                     {INSERT_JOB} \
+                     COMMIT TRANSACTION;"
+                );
+                self.db
+                    .query(sql)
+                    .bind(("table", self.table.clone()))
+                    .bind(("generation_table", generation_table.clone()))
+                    .bind(("idem_table", idem_table.clone()))
+                    .bind(("idem_record_id", idem_record_id.clone()))
+                    .bind(("idem_key", submission.job.idempotency_key.clone()))
+                    .bind(("claim", claim))
+                    .bind(("id", record.job_id.clone()))
+                    .bind(("data", record.clone()))
+                    .await
+            } else {
+                let sql = format!("BEGIN TRANSACTION; {INSERT_JOB} COMMIT TRANSACTION;");
+                self.db
+                    .query(sql)
+                    .bind(("table", self.table.clone()))
+                    .bind(("generation_table", generation_table.clone()))
+                    .bind(("id", record.job_id.clone()))
+                    .bind(("data", record.clone()))
+                    .await
+            };
+
+            let tx_error = match result {
+                Ok(response) => match Self::collect_response_errors(response) {
+                    None => return Ok(submission.job.id),
+                    Some(err) => err,
+                },
+                Err(err) => err.to_string(),
+            };
+
+            let lower = tx_error.to_ascii_lowercase();
+            let retryable = lower.contains("transaction can be retried")
+                || lower.contains("read or write conflict")
+                || lower.contains("transaction conflict");
+            let collision = Self::already_exists_message(&tx_error)
+                || lower.contains("idempotency key already exists");
+
+            if retryable && attempt < 7 {
+                continue;
+            }
+            if !collision {
+                return Err(Self::port_err("submit job", tx_error));
+            }
+
+            let by_id = self.get(&submission.job.id).await?;
+            let by_key = if submission.explicit_idempotency_key {
+                self.find_by_idempotency_key(&submission.job.idempotency_key)
+                    .await?
+            } else {
+                None
+            };
+
+            match (by_id, by_key) {
+                (Some(existing_id), Some(existing_key)) => {
+                    if existing_id.id != existing_key.id {
+                        return Err(StasisError::JobConflict(format!(
+                            "job id '{}' and idempotency_key '{}' resolve to different jobs ('{}' vs '{}')",
+                            submission.job.id,
+                            submission.job.idempotency_key,
+                            existing_id.id,
+                            existing_key.id
+                        )));
+                    }
+                    check_submission_equivalence(
+                        &existing_id,
+                        &submission.job,
+                        submission.explicit_idempotency_key,
+                    )?;
+                    return Ok(existing_id.id);
+                }
+                (Some(existing), None) => {
+                    if !submission.explicit_id {
+                        return Err(StasisError::JobConflict(format!(
+                            "job already exists: '{}'",
+                            existing.id
+                        )));
+                    }
+                    check_submission_equivalence(
+                        &existing,
+                        &submission.job,
+                        submission.explicit_idempotency_key,
+                    )?;
+                    return Ok(existing.id);
+                }
+                (None, Some(existing)) => {
+                    if submission.explicit_id && existing.id != submission.job.id {
+                        return Err(StasisError::JobConflict(format!(
+                            "idempotency_key '{}' already belongs to job '{}' (incoming explicit job_id '{}')",
+                            submission.job.idempotency_key, existing.id, submission.job.id
+                        )));
+                    }
+                    check_submission_equivalence(
+                        &existing,
+                        &submission.job,
+                        submission.explicit_idempotency_key,
+                    )?;
+                    return Ok(existing.id);
+                }
+                (None, None) => {
+                    // A concurrent delete may have removed the job row after our transaction
+                    // collided, or an orphaned claim remained. Reap orphan claim if absent.
+                    if submission.explicit_idempotency_key {
+                        let _ = self
+                            .db
+                            .query("DELETE type::record($idem_table, $idem_record_id);")
+                            .bind(("idem_table", idem_table.clone()))
+                            .bind(("idem_record_id", idem_record_id.clone()))
+                            .await;
+                    }
+                    if attempt < 7 {
+                        continue;
+                    }
+                    return Err(Self::port_err("submit job", tx_error));
+                }
+            }
+        }
+
+        Err(Self::port_err(
+            "submit job",
+            "atomic submission exhausted transaction conflict retries",
+        ))
+    }
+
+    fn collect_response_errors(mut response: surrealdb::IndexedResults) -> Option<String> {
+        let errors = response.take_errors();
+        if errors.is_empty() {
+            return None;
+        }
+        Some(
+            errors
+                .into_iter()
+                .map(|(idx, err)| format!("[{idx}] {err}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     }
 
     fn already_exists_message(err: &impl std::fmt::Display) -> bool {

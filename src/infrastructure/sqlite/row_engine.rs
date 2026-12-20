@@ -121,6 +121,10 @@ pub(crate) enum Scope {
     },
     RecurringAll,
     Idempotency(String),
+    Submit {
+        job_id: String,
+        idempotency_key: String,
+    },
     LifecyclePending,
     LifecycleKey(String),
     Receipt {
@@ -434,15 +438,11 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
             load_recurring(io, &mut snap, recurring_id)?;
             load_job(io, &mut snap, job_id)?;
             load_epoch(io, &mut snap, job_id)?;
-            let needle = format!(
-                "\"idempotency_key\":{}",
-                serde_json::to_string(idempotency_key).map_err(|error| err(error.to_string()))?
-            );
             load_jobs_where(
                 io,
                 &mut snap,
-                "instr(payload, ?1) > 0",
-                &[SqlValue::text(&needle)],
+                "idempotency_key = ?1",
+                &[SqlValue::text(idempotency_key)],
             )?;
         }
         Scope::Recurring(id) => load_recurring(io, &mut snap, id)?,
@@ -463,15 +463,24 @@ pub(crate) fn load(io: &mut dyn SqlIo, scope: &Scope) -> Result<WorkingSet> {
             }
         }
         Scope::Idempotency(key) => {
-            let needle = format!(
-                "\"idempotency_key\":{}",
-                serde_json::to_string(key).map_err(|error| err(error.to_string()))?
-            );
             load_jobs_where(
                 io,
                 &mut snap,
-                "instr(payload, ?1) > 0",
-                &[SqlValue::text(&needle)],
+                "idempotency_key = ?1",
+                &[SqlValue::text(key)],
+            )?;
+        }
+        Scope::Submit {
+            job_id,
+            idempotency_key,
+        } => {
+            load_job(io, &mut snap, job_id)?;
+            load_epoch(io, &mut snap, job_id)?;
+            load_jobs_where(
+                io,
+                &mut snap,
+                "idempotency_key = ?1",
+                &[SqlValue::text(idempotency_key)],
             )?;
         }
         Scope::LifecyclePending => {
@@ -597,7 +606,35 @@ pub(crate) fn insert_fresh(
         state: state.clone(),
         recurring: recurring.clone(),
     };
-    flush(io, &working)
+    flush_jobs_impl(io, &working, false)?;
+    flush_epochs(io, &working)?;
+    flush_attempts(io, &working)?;
+    flush_events(io, &working)?;
+    flush_receipts(io, &working)?;
+    flush_cancels(io, &working)?;
+    flush_cleanups(io, &working)?;
+    flush_staged(io, &working)?;
+    flush_waits(io, &working)?;
+    flush_signals(io, &working)?;
+    flush_continuations(io, &working)?;
+    flush_recurring(io, &working)?;
+    Ok(())
+}
+
+/// Backfills `runtime_job.idempotency_key` from the JSON payload column when
+/// upgrading an existing SQLite database to migration v7.
+pub(crate) fn backfill_job_idempotency_keys(io: &mut dyn SqlIo) -> Result<()> {
+    let rows = io.query("SELECT job_id, payload FROM runtime_job", &[])?;
+    for row in rows {
+        let job_id = row.text(0)?;
+        let payload = row.text(1)?;
+        let job: Job = decode_json(&payload)?;
+        io.exec(
+            "UPDATE runtime_job SET idempotency_key = ?2 WHERE job_id = ?1",
+            &[SqlValue::text(&job_id), SqlValue::text(&job.idempotency_key)],
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn allocate_id(io: &mut dyn SqlIo, prefix: &str) -> Result<String> {
@@ -1223,6 +1260,14 @@ fn wait_status(status: &DurableWaitStatus) -> &'static str {
 }
 
 fn flush_jobs(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
+    flush_jobs_impl(io, working, true)
+}
+
+fn flush_jobs_impl(
+    io: &mut dyn SqlIo,
+    working: &WorkingSet,
+    include_idempotency_key: bool,
+) -> Result<()> {
     for (id, job) in &working.state.jobs {
         let payload = encode_json(job)?;
         check_payload(&payload)?;
@@ -1243,24 +1288,45 @@ fn flush_jobs(io: &mut dyn SqlIo, working: &WorkingSet) -> Result<()> {
             None => {
                 let mut params = vec![SqlValue::text(id)];
                 params.extend(params_tail);
-                must_cas(
-                    io,
-                    "INSERT INTO runtime_job (job_id, queue, state, priority, scheduled_at, lease_expires_at, finished_at, execution_epoch, version, incarnation, terminal_cycle, payload) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) RETURNING job_id",
-                    &params,
-                    "job insert",
-                )?;
+                if include_idempotency_key {
+                    params.push(SqlValue::text(&job.idempotency_key));
+                    must_cas(
+                        io,
+                        "INSERT INTO runtime_job (job_id, queue, state, priority, scheduled_at, lease_expires_at, finished_at, execution_epoch, version, incarnation, terminal_cycle, payload, idempotency_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) RETURNING job_id",
+                        &params,
+                        "job insert",
+                    )?;
+                } else {
+                    must_cas(
+                        io,
+                        "INSERT INTO runtime_job (job_id, queue, state, priority, scheduled_at, lease_expires_at, finished_at, execution_epoch, version, incarnation, terminal_cycle, payload) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) RETURNING job_id",
+                        &params,
+                        "job insert",
+                    )?;
+                }
             }
             Some(old) if json_same(old, &payload) => {}
             Some(old) => {
                 let mut params = vec![SqlValue::text(id)];
                 params.extend(params_tail);
-                params.push(SqlValue::Text(old.clone()));
-                must_cas(
-                    io,
-                    "UPDATE runtime_job SET queue=?2, state=?3, priority=?4, scheduled_at=?5, lease_expires_at=?6, finished_at=?7, execution_epoch=?8, version=?9, incarnation=?10, terminal_cycle=?11, payload=?12 WHERE job_id=?1 AND payload=?13 RETURNING job_id",
-                    &params,
-                    "job update",
-                )?;
+                if include_idempotency_key {
+                    params.push(SqlValue::text(&job.idempotency_key));
+                    params.push(SqlValue::Text(old.clone()));
+                    must_cas(
+                        io,
+                        "UPDATE runtime_job SET queue=?2, state=?3, priority=?4, scheduled_at=?5, lease_expires_at=?6, finished_at=?7, execution_epoch=?8, version=?9, incarnation=?10, terminal_cycle=?11, payload=?12, idempotency_key=?13 WHERE job_id=?1 AND payload=?14 RETURNING job_id",
+                        &params,
+                        "job update",
+                    )?;
+                } else {
+                    params.push(SqlValue::Text(old.clone()));
+                    must_cas(
+                        io,
+                        "UPDATE runtime_job SET queue=?2, state=?3, priority=?4, scheduled_at=?5, lease_expires_at=?6, finished_at=?7, execution_epoch=?8, version=?9, incarnation=?10, terminal_cycle=?11, payload=?12 WHERE job_id=?1 AND payload=?13 RETURNING job_id",
+                        &params,
+                        "job update",
+                    )?;
+                }
             }
         }
     }

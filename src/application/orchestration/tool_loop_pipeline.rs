@@ -275,9 +275,20 @@ impl ToolLoopPipeline {
 
                 messages.push(ChatMessage::from(tool_calls.clone()));
                 for call in tool_calls {
+                    let mut tool_ctx =
+                        crate::application::orchestration::tool_context::ToolContext::new(
+                            call.call_id.clone(),
+                        );
+                    let prompt_ctx = shared_inputs.context_clone();
+                    if let Some(correlation_id) = prompt_ctx.correlation_id {
+                        tool_ctx = tool_ctx.with_correlation_id(correlation_id);
+                    }
+                    if let Some(trace_id) = prompt_ctx.trace_id {
+                        tool_ctx = tool_ctx.with_trace_id(trace_id);
+                    }
                     let tool_output = self
                         .tool_registry
-                        .invoke_tool(&call.fn_name, call.fn_arguments.clone())
+                        .invoke_tool_with_context(&call.fn_name, call.fn_arguments.clone(), tool_ctx)
                         .await?;
 
                     let tool_output_text = tool_output.to_string();
@@ -320,11 +331,22 @@ impl ToolLoopPipeline {
                 .await?
                 .text
         };
+        let mut fallback_ctx = crate::application::orchestration::tool_context::ToolContext::new(
+            format!("fallback:{}", shared_inputs.selected_tool_name()),
+        );
+        let prompt_ctx = shared_inputs.context_clone();
+        if let Some(correlation_id) = prompt_ctx.correlation_id {
+            fallback_ctx = fallback_ctx.with_correlation_id(correlation_id);
+        }
+        if let Some(trace_id) = prompt_ctx.trace_id {
+            fallback_ctx = fallback_ctx.with_trace_id(trace_id);
+        }
         let tool_output = self
             .tool_registry
-            .invoke_tool(
+            .invoke_tool_with_context(
                 shared_inputs.selected_tool_name(),
                 (*shared_inputs.tool_input).clone(),
+                fallback_ctx,
             )
             .await?;
 

@@ -134,6 +134,10 @@ impl SqliteSession {
                     let mut io = TxIo { tx };
                     runtime_import::import_legacy_sources(&mut io)?;
                 }
+                if *version == 7 {
+                    let mut io = TxIo { tx };
+                    super::row_engine::backfill_job_idempotency_keys(&mut io)?;
+                }
                 tx.execute(
                     "INSERT INTO stasis_schema_migration (version, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![version, encode_time(SystemClock.now())],

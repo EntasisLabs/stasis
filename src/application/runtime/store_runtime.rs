@@ -108,6 +108,8 @@ use crate::ports::outbound::runtime::{
     job_continuation_store::JobContinuationStore,
 };
 use crate::workload_cache::WorkloadCache;
+type VersionedHandlerMap = Arc<RwLock<HashMap<(String, u32), Arc<dyn JobHandler>>>>;
+
 /// Store parameters: job, recurring, outbox, attempt, wait, continuation, inbound, lease.
 #[derive(Clone)]
 pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
@@ -120,6 +122,8 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     pub inbound_trigger_store: I,
     pub lease_store: L,
     handlers: Arc<RwLock<HashMap<String, Arc<dyn JobHandler>>>>,
+    versioned_handlers: VersionedHandlerMap,
+    job_contracts: crate::application::runtime::job_registry::JobContractRegistry,
     publisher: Arc<RwLock<Option<Arc<dyn EventPublisher>>>>,
     publish_policy: Arc<RwLock<OutboxPublishPolicy>>,
     clock: Arc<dyn Clock>,
@@ -177,6 +181,8 @@ where
             inbound_trigger_store,
             lease_store,
             handlers: Arc::new(RwLock::new(HashMap::new())),
+            versioned_handlers: Arc::new(RwLock::new(HashMap::new())),
+            job_contracts: crate::application::runtime::job_registry::JobContractRegistry::new(),
             publisher: Arc::new(RwLock::new(None)),
             publish_policy: Arc::new(RwLock::new(OutboxPublishPolicy::default())),
             clock,
@@ -240,7 +246,23 @@ where
             }
             let meta = endpoint.consumers[0].meta.clone();
             for consumer in endpoint.consumers {
+                let contract = crate::domain::runtime::typed_contract::JobContract {
+                    name: consumer.meta.job_type.to_string(),
+                    version: consumer.meta.version,
+                    description: None,
+                    input_schema: None,
+                    output_schema: None,
+                    queue: endpoint.queue.clone(),
+                    priority: consumer.meta.priority,
+                    retry: crate::domain::runtime::typed_contract::RetryPolicy {
+                        max_attempts: consumer.meta.max_attempts,
+                        backoff: consumer.meta.backoff.clone(),
+                    },
+                    timeout: None,
+                    placement: consumer.meta.placement.clone(),
+                };
                 self.register_handler(ArcJobHandler(consumer.handler))?;
+                let _ = self.job_contracts.register_contract_with_consumer(contract);
             }
             let Some(source) = endpoint.source else {
                 continue;
@@ -419,9 +441,15 @@ where
             .handlers
             .write()
             .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
+        let versioned = self
+            .versioned_handlers
+            .read()
+            .map_err(|_| StasisError::PortFailure("versioned handlers lock poisoned".to_string()))?;
 
         let job_type = handler.job_type().to_string();
-        if handlers.contains_key(&job_type) {
+        if handlers.contains_key(&job_type)
+            || versioned.keys().any(|(name, _)| name == &job_type)
+        {
             return Err(StasisError::PortFailure(format!(
                 "consumer for job type '{job_type}' is already registered"
             )));
@@ -430,12 +458,82 @@ where
         Ok(())
     }
 
+    /// Registers a portable typed job contract without registering an executable consumer.
+    pub fn register_job<T: StasisJob>(&self) -> Result<()> {
+        self.job_contracts.register_typed::<T>()
+    }
+
+    /// Registers a portable typed job contract, generating JSON Schema for `T` when
+    /// [`StasisJob::input_schema`] is not overridden.
+    pub fn register_job_with_schema<T: StasisJob + schemars::JsonSchema>(&self) -> Result<()> {
+        self.job_contracts.register_typed_with_schema::<T>()
+    }
+
+    /// Registers an explicit portable [`crate::domain::runtime::typed_contract::JobContract`].
+    pub fn register_job_contract(
+        &self,
+        contract: crate::domain::runtime::typed_contract::JobContract,
+    ) -> Result<()> {
+        self.job_contracts.register_contract(contract)
+    }
+
     pub fn register_consumer<T, H>(&self, handler: H) -> Result<()>
     where
         T: StasisJob,
         H: JobConsumer<T> + 'static,
     {
-        self.register_handler(TypedJobHandler::<T, H>::new(handler))
+        self.register_typed_consumer_inner::<T, H>(handler, false)
+    }
+
+    /// Explicitly replaces an already-registered typed consumer for `(T::NAME, T::VERSION)`.
+    pub fn replace_consumer<T, H>(&self, handler: H) -> Result<()>
+    where
+        T: StasisJob,
+        H: JobConsumer<T> + 'static,
+    {
+        self.register_typed_consumer_inner::<T, H>(handler, true)
+    }
+
+    fn register_typed_consumer_inner<T, H>(&self, handler: H, replace: bool) -> Result<()>
+    where
+        T: StasisJob,
+        H: JobConsumer<T> + 'static,
+    {
+        let key = (T::NAME.to_string(), T::VERSION);
+        {
+            let handlers = self
+                .handlers
+                .read()
+                .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
+            if handlers.contains_key(T::NAME) {
+                return Err(StasisError::PortFailure(format!(
+                    "consumer for job type '{}' is already registered",
+                    T::NAME
+                )));
+            }
+        }
+        let mut versioned = self
+            .versioned_handlers
+            .write()
+            .map_err(|_| StasisError::PortFailure("versioned handlers lock poisoned".to_string()))?;
+        if !replace && versioned.contains_key(&key) {
+            return Err(StasisError::PortFailure(format!(
+                "consumer for job type '{}' version {} is already registered",
+                T::NAME,
+                T::VERSION
+            )));
+        }
+        // Validate or insert the contract before committing the consumer so an
+        // incompatible contract never leaves a partial registration behind.
+        self.job_contracts
+            .register_contract_with_consumer(T::contract())?;
+        versioned.insert(key, Arc::new(TypedJobHandler::<T, H>::new(handler)));
+        Ok(())
+    }
+
+    /// Returns a read-only discovery handle for registered job contracts.
+    pub fn jobs(&self) -> crate::application::runtime::job_registry::JobRegistryView {
+        self.job_contracts.view()
     }
 
     pub async fn accept_inbound_json(
@@ -472,6 +570,14 @@ where
         .await
     }
 
+    /// Allocates a new durable job ID from the runtime's configured ID generator.
+    ///
+    /// ID allocation is separate from durable job admission: it does not insert a job,
+    /// reserve a slot, schedule execution, or create a worker assignment.
+    pub async fn allocate_job_id(&self) -> Result<String> {
+        self.id_generator.allocate("job").await
+    }
+
     pub fn enqueue_job<T: StasisJob>(&self, payload: T) -> TypedEnqueueBuilder<T> {
         TypedEnqueueBuilder::new(
             payload,
@@ -480,6 +586,41 @@ where
             self.trace_ids.clone(),
             Arc::new(self.job_store.clone()),
         )
+        .with_handle_stores(
+            Arc::new(self.job_attempt_store.clone()),
+            self.in_flight.clone(),
+        )
+    }
+
+    /// Reconstructs a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle)
+    /// for an existing job ID. Contract identity is validated before decoding results.
+    pub fn job_handle<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> crate::application::runtime::job_handle::JobHandle<T> {
+        crate::application::runtime::job_handle::JobHandle::new(
+            job_id.into(),
+            Arc::new(self.job_store.clone()),
+            Arc::new(self.job_attempt_store.clone()),
+            self.clock.clone(),
+            self.in_flight.clone(),
+        )
+    }
+
+    /// Loads an existing job, validates that it exists and matches `(T::NAME, T::VERSION)`,
+    /// and returns a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle).
+    pub async fn attach_job<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> Result<crate::application::runtime::job_handle::JobHandle<T>> {
+        let job_id = job_id.into();
+        let job = self
+            .job_store
+            .get(&job_id)
+            .await?
+            .ok_or_else(|| StasisError::PortFailure(format!("job not found: {job_id}")))?;
+        crate::application::runtime::job_handle::validate_job_contract::<T>(&job)?;
+        Ok(self.job_handle(job_id))
     }
 
     pub fn continue_with<C: StasisJob>(
@@ -509,12 +650,38 @@ where
         }
     }
 
-    fn handler_for(&self, job_type: &str) -> Result<Option<Arc<dyn JobHandler>>> {
+    fn resolve_handler(&self, job: &Job) -> Result<Option<Arc<dyn JobHandler>>> {
+        let envelope_version =
+            crate::domain::runtime::typed_contract::extract_typed_envelope_version(
+                &job.payload_ref,
+            );
+        {
+            let versioned = self.versioned_handlers.read().map_err(|_| {
+                StasisError::PortFailure("versioned handlers lock poisoned".to_string())
+            })?;
+            if let Some(version) = envelope_version {
+                if let Some(handler) = versioned.get(&(job.job_type.clone(), version)) {
+                    return Ok(Some(handler.clone()));
+                }
+                // Never silently route a versioned payload to an incompatible consumer version.
+                if versioned.keys().any(|(name, _)| name == &job.job_type) {
+                    return Ok(None);
+                }
+            } else if let Some((_, handler)) = versioned
+                .iter()
+                .filter(|((name, _), _)| name == &job.job_type)
+                .min_by_key(|((_, version), _)| *version)
+            {
+                // Payload is not a valid versioned typed envelope; let TypedJobHandler
+                // reject it deterministically as a fatal malformed typed payload.
+                return Ok(Some(handler.clone()));
+            }
+        }
         let handlers = self
             .handlers
             .read()
             .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
-        Ok(handlers.get(job_type).cloned())
+        Ok(handlers.get(&job.job_type).cloned())
     }
 
     async fn emit_lifecycle_with_output(
@@ -523,7 +690,7 @@ where
         event: JobLifecycleEvent,
         parent_output_json: Option<String>,
     ) -> Result<()> {
-        if let Some(handler) = self.handler_for(&job.job_type)?
+        if let Some(handler) = self.resolve_handler(job)?
             && let Err(err) = handler
                 .on_lifecycle_committed(
                     job,
@@ -1096,13 +1263,7 @@ where
         #[allow(clippy::disallowed_methods)] // metrics duration only
         let processing_started = Instant::now();
 
-        let handler = {
-            let handlers = self
-                .handlers
-                .read()
-                .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
-            handlers.get(&job.job_type).cloned()
-        };
+        let handler = self.resolve_handler(&job)?;
 
         let job_parent =
             parent_trace_context(&job.trace_id).or_else(inbound_trace_context_for_propagation);

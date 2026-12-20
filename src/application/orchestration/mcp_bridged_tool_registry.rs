@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::application::orchestration::mcp_recursion::{
@@ -100,7 +99,8 @@ impl McpBridgedToolRegistry {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl ToolRegistry for McpBridgedToolRegistry {
     async fn list_tools(&self) -> Result<Vec<Tool>> {
         let mut tools = self.local.list_tools().await?;
@@ -123,19 +123,36 @@ impl ToolRegistry for McpBridgedToolRegistry {
         }
         self.local.invoke_tool(tool_name, input).await
     }
+
+    async fn invoke_tool_with_context(
+        &self,
+        tool_name: &str,
+        input: Value,
+        context: crate::application::orchestration::tool_context::ToolContext,
+    ) -> Result<Value> {
+        context.check_cancelled()?;
+        if self.provider_index.contains_key(tool_name) {
+            return self.invoke_provider(tool_name, input).await;
+        }
+        self.local
+            .invoke_tool_with_context(tool_name, input, context)
+            .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::orchestration::tool_registry::StasisTool;
+    use async_trait::async_trait;
     use serde_json::json;
 
     struct LocalEcho;
 
-    #[async_trait]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl StasisTool for LocalEcho {
-        fn name(&self) -> &'static str {
+        fn name(&self) -> &str {
             "local_echo"
         }
 

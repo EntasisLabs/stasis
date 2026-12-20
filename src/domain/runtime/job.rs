@@ -1,8 +1,146 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::placement::PlacementConstraints;
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
+
+/// Durable job identifier.
+///
+/// Job IDs are opaque strings validated by [`validate_job_id`]. Stasis never
+/// derives job type or execution authority from a job ID.
+pub type JobId = String;
+
+/// Maximum allowed byte length for a durable job ID.
+pub const MAX_JOB_ID_LEN: usize = 256;
+
+const RESERVED_JOB_ID_FRAGMENTS: &[&str] = &[
+    ":execution:",
+    ":incarnation:",
+    ":cancel:",
+    ":operator-fail:",
+];
+
+/// Validates a caller-supplied or generated job ID against Stasis identity rules.
+///
+/// Job IDs must be non-empty, at most [`MAX_JOB_ID_LEN`] bytes, contain no
+/// whitespace or control characters, and omit reserved internal composite key
+/// delimiters (`:execution:`, `:incarnation:`, `:cancel:`, `:operator-fail:`).
+pub fn validate_job_id(id: &str) -> Result<()> {
+    if id.is_empty() {
+        return Err(StasisError::InvalidJobId("job id must not be empty".into()));
+    }
+    if id.len() > MAX_JOB_ID_LEN {
+        return Err(StasisError::InvalidJobId(format!(
+            "job id exceeds maximum length of {MAX_JOB_ID_LEN} bytes"
+        )));
+    }
+    if id.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(StasisError::InvalidJobId(
+            "job id must not contain whitespace or control characters".into(),
+        ));
+    }
+    for reserved in RESERVED_JOB_ID_FRAGMENTS {
+        if id.contains(reserved) {
+            return Err(StasisError::InvalidJobId(format!(
+                "job id must not contain reserved delimiter '{reserved}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Logical job submission passed to atomic store admission.
+#[derive(Clone, Debug)]
+pub struct JobSubmission {
+    pub job: Job,
+    /// True when the caller supplied an explicit job ID rather than allocating one automatically.
+    pub explicit_id: bool,
+    /// True when the caller supplied an explicit idempotency key rather than using the default `idem-{id}`.
+    pub explicit_idempotency_key: bool,
+}
+
+impl JobSubmission {
+    pub fn new(job: Job, explicit_id: bool, explicit_idempotency_key: bool) -> Self {
+        Self {
+            job,
+            explicit_id,
+            explicit_idempotency_key,
+        }
+    }
+}
+
+/// Verifies whether `incoming` is logically equivalent to an already-admitted `existing` job.
+///
+/// Equivalence compares stable contract identity (`job_type`), payload identity
+/// (`payload_ref`, which embeds the typed contract version and payload), execution
+/// configuration (`queue`, `priority`, `max_attempts`, `backoff_policy`, `placement`),
+/// explicit `input_provenance`, and explicit `idempotency_key` binding.
+///
+/// Incidental or per-attempt metadata (`trace_id`, defaulted `correlation_id`,
+/// `causation_id`, `scheduled_at`, and runtime lifecycle state) is excluded so
+/// exact retries do not produce spurious conflicts.
+pub fn check_submission_equivalence(
+    existing: &Job,
+    incoming: &Job,
+    explicit_idempotency_key: bool,
+) -> Result<()> {
+    if existing.job_type != incoming.job_type {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with job_type '{}' (incoming '{}')",
+            existing.id, existing.job_type, incoming.job_type
+        )));
+    }
+    if existing.payload_ref != incoming.payload_ref {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with a different payload or contract version",
+            existing.id
+        )));
+    }
+    if existing.queue != incoming.queue {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists on queue '{}' (incoming '{}')",
+            existing.id, existing.queue, incoming.queue
+        )));
+    }
+    if existing.priority != incoming.priority {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with priority {} (incoming {})",
+            existing.id, existing.priority, incoming.priority
+        )));
+    }
+    if existing.max_attempts != incoming.max_attempts {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with max_attempts {} (incoming {})",
+            existing.id, existing.max_attempts, incoming.max_attempts
+        )));
+    }
+    if existing.backoff_policy != incoming.backoff_policy {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with a different backoff policy",
+            existing.id
+        )));
+    }
+    if existing.placement != incoming.placement {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with different placement constraints",
+            existing.id
+        )));
+    }
+    if existing.input_provenance != incoming.input_provenance {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with different input provenance",
+            existing.id
+        )));
+    }
+    if explicit_idempotency_key && existing.idempotency_key != incoming.idempotency_key {
+        return Err(StasisError::JobConflict(format!(
+            "job '{}' already exists with idempotency_key '{}' (incoming '{}')",
+            existing.id, existing.idempotency_key, incoming.idempotency_key
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum JobState {
@@ -76,7 +214,8 @@ pub struct Job {
 
 impl Job {
     /// Materialization accepts a new scheduling specification, never execution authority.
-    pub fn normalize_new(&mut self) -> crate::domain::errors::Result<()> {
+    pub fn normalize_new(&mut self) -> Result<()> {
+        validate_job_id(&self.id)?;
         if self.state != JobState::Enqueued
             || self.output_provenance.is_some()
             || self.attempts != 0
@@ -85,7 +224,7 @@ impl Job {
             || self.last_error.is_some()
             || self.progress_json.is_some()
         {
-            return Err(crate::domain::errors::StasisError::PortFailure(
+            return Err(StasisError::PortFailure(
                 "materialization requires a new enqueued specification without execution output"
                     .into(),
             ));

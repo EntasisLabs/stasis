@@ -3,10 +3,12 @@ use crate::application::runtime::job_lifecycle::JobLifecycleEvent;
 use crate::domain::errors::Result;
 use crate::domain::runtime::job::Job;
 
+use crate::ports::outbound::runtime::store_bounds::StoreBound;
+
 pub use crate::domain::runtime::execution::JobExecutionOutcome;
 
 crate::async_store! {
-pub trait JobHandler: Send + Sync {
+pub trait JobHandler: StoreBound {
     fn job_type(&self) -> &'static str;
     async fn execute(&self, job: &Job) -> Result<JobExecutionOutcome>;
     async fn execute_with_context(

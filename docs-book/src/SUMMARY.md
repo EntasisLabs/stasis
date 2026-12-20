@@ -7,6 +7,9 @@
 # Guides
 
 - [Defining jobs](./defining-jobs.md)
+  - [Typed job identity and handles](./typed-job-identity.md)
+  - [Job contracts and discovery](./job-contracts.md)
+- [Composable tools and JobTool](./composable-tools.md)
 - [Scheduling](./scheduling.md)
   - [Recurring jobs](./recurring-jobs.md)
 - [Continuations](./continuations.md)
@@ -20,6 +23,7 @@
   - [SurrealDB schema](./surrealdb-schema.md)
   - [Workers Durable Object SQLite](./workers-durable-sqlite.md)
 - [Testing with stasis-sim](./testing-with-stasis-sim.md)
+- [Upgrading from 0.18.x](./upgrading-0.19.md)
 - [Runtime builder](./runtime-builder.md)
 - [Job runtime design](./runtime-job-design.md)
 - [Architecture overview](./architecture-overview.md)

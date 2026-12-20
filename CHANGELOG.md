@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Proposed for 0.19.0 — Typed Job Identity, Registration, and Composable Tools
+
+#### Breaking
+
+- **`StasisTool` borrowed metadata.** `StasisTool::name(&self) -> &str` and `StasisTool::description(&self) -> Option<&str>` replace `&'static str` so dynamic tools (`DynamicTool`, `FunctionTool`, `StatefulTool`, `JobTool`) own runtime strings without `Box::leak`. `#[stasis_tool]` users require no code changes; manual `impl StasisTool` implementations drop `'static` from `name` and `description`.
+- **Idempotency-key conflict detection.** Reusing an `idempotency_key` with a different job type, contract version, payload, or execution configuration now returns `StasisError::JobConflict` instead of silently returning the original job ID. Equivalent retries continue returning the canonical admitted ID.
+- **Duplicate tool registration.** `InMemoryToolRegistry::register_tool` now rejects duplicate logical tool names with `StasisError::DuplicateTool`. Use `replace_tool` for explicit replacement.
+- **New `StasisError` variants.** Added `InvalidJobId`, `JobConflict`, `ContractConflict`, `ContractMismatch`, `DuplicateTool`, and `ToolCancelled`, with helper methods `is_conflict()`, `is_invalid_job_id()`, and `is_cancelled()`.
+
+#### Added
+
+- **Typed job identity and preallocation.** Added `RuntimeSdk::allocate_job_id()`, `TypedEnqueueBuilder::job_id(...)`, `.causation_id(...)`, `.trace_id(...)`, `JobId`, `validate_job_id`, `JobSubmission`, `check_submission_equivalence`, and atomic `JobStore::submit_job` across Memory, SQLite (native and Durable Objects), and SurrealDB.
+- **SQLite migration v7.** Adds an indexed `idempotency_key` column to `runtime_job` with automatic backfill during migration, eliminating JSON substring scans and fixing deleted-ID epoch conflicts during idempotent submission.
+- **SurrealDB atomic idempotency.** Adds `{table}_idempotency` claim records created atomically in the same transaction as the job row and cleaned up on `delete` and `prune_terminal_before`.
+- **Job contract registration and discovery.** Added `JobContract`, `RegisteredJobContract`, `JobContractRegistry`, `JobRegistryView` (`runtime.jobs()`), `RuntimeSdk::register_job::<T>()`, `register_job_with_schema::<T>()`, `register_job_contract(...)`, `replace_consumer::<T, _>(...)`, `#[derive(StasisJob)]`, and strict version-aware dispatch that never routes incompatible contract versions to another consumer.
+- **Composable tool wrappers.** Added `FunctionTool`, `StatefulTool`, `DynamicTool`, `IntoToolError`, `ToolMetadata`, `ToolRegistryBuilder` (`InMemoryToolRegistry::builder()`), `ToolBundle`, and `ToolSet`, all exported via `stasis::tool_prelude` and `stasis::prelude`.
+- **Tool invocation context.** Added `ToolContext`, `ToolCancellation`, `ToolCancellationHandle`, `StasisTool::invoke_with_context`, `ToolRegistry::invoke_tool_with_context`, `JobContext::trace_id()`, and `JobContext::tool_context(...)`, with propagation through `InMemoryToolRegistry`, `McpBridgedToolRegistry`, and `ToolLoopPipeline`.
+- **Typed job handles.** Added `TypedEnqueueBuilder::submit()`, `JobHandle<J>`, `JobOutcome<O>`, `JobWaitOutcome<O>`, `RuntimeSdk::job_handle::<J>()`, and `RuntimeSdk::attach_job::<J>()` with contract identity validation prior to decoding results and non-cancelling bounded waits.
+- **Durable jobs as tools.** Added `JobTool<J>`, `JobExecutionMode::Enqueue` / `Wait { timeout }`, and `JobToolAdmissionPolicy<J>` for explicitly exposing selected typed jobs as `StasisTool`s with context propagation and policy enforcement.
+- **Examples and documentation.** Added five compile-checked public SDK examples (`embedded_typed_identity`, `producer_and_worker`, `application_tools`, `durable_job_tool`, `backend_portability`) and guides for typed job identity, job contracts, composable tools, and upgrading from `0.18.x`.
+
 ## [0.18.0] - 2026-12-15
 
 ### Breaking

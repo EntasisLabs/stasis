@@ -1,4 +1,5 @@
 //! Public job API: idempotency keys, delay, retries, typed cron, and the worker loop.
+#[cfg(feature = "surreal-native")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -80,12 +81,22 @@ async fn idempotency_key_returns_the_existing_job_on_every_backend() {
             .await
             .expect("first enqueue");
         let second = stasis
+            .enqueue_job(Welcome { user_id: 7 })
+            .idempotency_key("welcome-7")
+            .send()
+            .await
+            .expect("equivalent second enqueue");
+        assert_eq!(first, second);
+        let conflict = stasis
             .enqueue_job(Welcome { user_id: 8 })
             .idempotency_key("welcome-7")
             .send()
             .await
-            .expect("second enqueue");
-        assert_eq!(first, second);
+            .expect_err("conflicting payload for existing idempotency key must fail");
+        assert!(
+            matches!(conflict, stasis::domain::errors::StasisError::JobConflict(_)),
+            "expected JobConflict, got {conflict:?}"
+        );
         let stored = stasis
             .get_job(&first)
             .await

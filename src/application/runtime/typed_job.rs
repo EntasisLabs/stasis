@@ -94,9 +94,33 @@ where
             }
         };
 
+        if envelope.version != T::VERSION {
+            return Ok(JobExecutionOutcome::FatalFailure {
+                message: format!(
+                    "contract version mismatch for '{}': job payload is version {}, consumer expects version {}",
+                    T::NAME,
+                    envelope.version,
+                    T::VERSION
+                ),
+                execution_id: Some(job.id.clone()),
+                diagnostics: Some(
+                    serde_json::json!({
+                        "status": "failure",
+                        "guardrail_code": "POLICY_VIOLATION",
+                        "policy_reason": format!(
+                            "contract version mismatch: expected {}, got {}",
+                            T::VERSION,
+                            envelope.version
+                        ),
+                    })
+                    .to_string(),
+                ),
+            });
+        }
+
         match self.handler.consume(envelope.payload, ctx).await {
             Ok(output) => {
-                let diagnostics = serialize_output(&output);
+                let diagnostics = serialize_output(&output)?;
                 Ok(JobExecutionOutcome::Success {
                     output_provenance: Some(
                         crate::domain::runtime::provenance::ProvenanceRef::cas(
@@ -158,12 +182,23 @@ where
     }
 }
 
-fn serialize_output<T: Serialize>(output: &T) -> String {
+fn serialize_output<T: Serialize>(output: &T) -> Result<String> {
     serde_json::to_string(&serde_json::json!({
         "status": "success",
         "output": output,
     }))
-    .unwrap_or_else(|_| "{\"status\":\"success\"}".to_string())
+    .map_err(|err| StasisError::PortFailure(format!("serialize typed job output: {err}")))
+}
+
+/// Decodes a typed job's output `O` from the JSON diagnostics persisted by [`TypedJobHandler`].
+pub fn decode_typed_output<O: DeserializeOwned>(diagnostics: &str) -> Result<O> {
+    let envelope: serde_json::Value = serde_json::from_str(diagnostics)
+        .map_err(|err| StasisError::PortFailure(format!("parse typed job output envelope: {err}")))?;
+    let output_value = envelope.get("output").cloned().ok_or_else(|| {
+        StasisError::PortFailure("typed job output envelope is missing 'output' field".into())
+    })?;
+    serde_json::from_value(output_value)
+        .map_err(|err| StasisError::PortFailure(format!("decode typed job output: {err}")))
 }
 
 pub fn encode_typed_payload<T: StasisJob>(payload: &T) -> Result<String> {
@@ -198,11 +233,14 @@ enum Schedule {
 
 pub struct TypedEnqueueBuilder<T> {
     payload: T,
+    job_id: Option<String>,
     queue: String,
     priority: i32,
     retry: RetryPolicy,
     idempotency_key: Option<String>,
     correlation_id: Option<String>,
+    causation_id: Option<String>,
+    trace_id: Option<String>,
     input_provenance: Option<crate::domain::runtime::provenance::ProvenanceRef>,
     placement: crate::domain::runtime::placement::PlacementConstraints,
     schedule: Schedule,
@@ -210,6 +248,8 @@ pub struct TypedEnqueueBuilder<T> {
     id_generator: Arc<dyn IdGenerator>,
     trace_ids: Arc<W3cTraceIds>,
     job_store: Arc<dyn JobStore>,
+    job_attempt_store: Option<Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>>,
+    in_flight: Option<crate::application::runtime::runtime_job_dx::InFlightMap>,
 }
 
 impl<T: StasisJob> TypedEnqueueBuilder<T> {
@@ -223,11 +263,14 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         let declared = T::declaration();
         Self {
             payload,
+            job_id: None,
             queue: declared.queue,
             priority: declared.priority,
             retry: declared.retry,
             idempotency_key: None,
             correlation_id: None,
+            causation_id: None,
+            trace_id: None,
             input_provenance: None,
             placement: declared.placement,
             schedule: Schedule::Immediate,
@@ -235,7 +278,30 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             id_generator,
             trace_ids,
             job_store,
+            job_attempt_store: None,
+            in_flight: None,
         }
+    }
+
+    pub(crate) fn with_handle_stores(
+        mut self,
+        job_attempt_store: Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>,
+        in_flight: crate::application::runtime::runtime_job_dx::InFlightMap,
+    ) -> Self {
+        self.job_attempt_store = Some(job_attempt_store);
+        self.in_flight = Some(in_flight);
+        self
+    }
+
+    /// Assigns an explicit durable job ID rather than allocating one during submission.
+    ///
+    /// The ID is validated against Stasis identity rules and preserved through admission,
+    /// storage, execution, attempts, and receipts. Retrying an equivalent submission with
+    /// the same job ID returns the canonical admitted identity; submitting a conflicting
+    /// payload or configuration under an existing job ID fails with [`StasisError::JobConflict`].
+    pub fn job_id(mut self, job_id: impl Into<String>) -> Self {
+        self.job_id = Some(job_id.into());
+        self
     }
 
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
@@ -260,6 +326,18 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
 
     pub fn correlation_id(mut self, correlation_id: impl Into<String>) -> Self {
         self.correlation_id = Some(correlation_id.into());
+        self
+    }
+
+    /// Identifies the upstream operation or parent job responsible for creating this job.
+    pub fn causation_id(mut self, causation_id: impl Into<String>) -> Self {
+        self.causation_id = Some(causation_id.into());
+        self
+    }
+
+    /// Attaches a distributed trace identifier instead of generating a new one.
+    pub fn trace_id(mut self, trace_id: impl Into<String>) -> Self {
+        self.trace_id = Some(trace_id.into());
         self
     }
 
@@ -300,9 +378,50 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         self
     }
 
+    /// Admits the typed job and returns its canonical durable job ID.
     pub async fn send(self) -> Result<String> {
+        let (job_id, _, _, _, _) = self.admit_inner().await?;
+        Ok(job_id)
+    }
+
+    /// Admits the typed job through the same path as [`Self::send`] and returns a
+    /// typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle) for
+    /// inspecting status, decoding typed results, waiting, or cancelling.
+    pub async fn submit(self) -> Result<crate::application::runtime::job_handle::JobHandle<T>> {
+        let (job_id, job_store, job_attempt_store, clock, in_flight) = self.admit_inner().await?;
+        let job_attempt_store = job_attempt_store.ok_or_else(|| {
+            StasisError::PortFailure(
+                "TypedEnqueueBuilder::submit requires a runtime-backed builder".into(),
+            )
+        })?;
+        let in_flight = in_flight.unwrap_or_else(crate::application::runtime::runtime_job_dx::new_in_flight_map);
+        Ok(crate::application::runtime::job_handle::JobHandle::new(
+            job_id,
+            job_store,
+            job_attempt_store,
+            clock,
+            in_flight,
+        ))
+    }
+
+    #[allow(clippy::type_complexity)]
+    async fn admit_inner(
+        self,
+    ) -> Result<(
+        String,
+        Arc<dyn JobStore>,
+        Option<Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>>,
+        Arc<dyn Clock>,
+        Option<crate::application::runtime::runtime_job_dx::InFlightMap>,
+    )> {
         let payload_ref = encode_typed_payload(&self.payload)?;
-        let id = self.id_generator.allocate("job").await?;
+        let (id, explicit_id) = match self.job_id {
+            Some(id) => {
+                crate::domain::runtime::job::validate_job_id(&id)?;
+                (id, true)
+            }
+            None => (self.id_generator.allocate("job").await?, false),
+        };
         let now = self.clock.now();
         let scheduled_at = match self.schedule {
             Schedule::Immediate => now,
@@ -317,6 +436,10 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         let explicit_key = self.idempotency_key.is_some();
         let idempotency_key = self.idempotency_key.unwrap_or_else(|| format!("idem-{id}"));
         let correlation_id = self.correlation_id.unwrap_or_else(|| id.clone());
+        let causation_id = self
+            .causation_id
+            .unwrap_or_else(|| "stasis-client".to_string());
+        let trace_id = self.trace_id.unwrap_or_else(|| self.trace_ids.next(now));
         let job = NewJob {
             id: id.clone(),
             queue: self.queue,
@@ -326,19 +449,23 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             max_attempts: self.retry.max_attempts,
             idempotency_key,
             correlation_id,
-            causation_id: "stasis-client".into(),
-            trace_id: self.trace_ids.next(now),
+            causation_id,
+            trace_id,
             input_provenance: self.input_provenance,
             placement: self.placement,
             scheduled_at,
             backoff_policy: self.retry.backoff,
         }
         .into_job();
-        if explicit_key {
-            self.job_store.insert_if_new_idempotency_key(job).await
-        } else {
-            self.job_store.insert(job).await?;
-            Ok(id)
-        }
+        let submission =
+            crate::domain::runtime::job::JobSubmission::new(job, explicit_id, explicit_key);
+        let admitted_id = self.job_store.submit_job(submission).await?;
+        Ok((
+            admitted_id,
+            self.job_store,
+            self.job_attempt_store,
+            self.clock,
+            self.in_flight,
+        ))
     }
 }

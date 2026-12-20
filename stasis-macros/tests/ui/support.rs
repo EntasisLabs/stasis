@@ -27,8 +27,8 @@ pub mod fake_stasis {
 
                 #[async_trait]
                 pub trait StasisTool: Send + Sync {
-                    fn name(&self) -> &'static str;
-                    fn description(&self) -> Option<&'static str> {
+                    fn name(&self) -> &str;
+                    fn description(&self) -> Option<&str> {
                         None
                     }
                     fn input_schema(&self) -> Option<Value> {

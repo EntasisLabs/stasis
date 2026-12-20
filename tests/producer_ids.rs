@@ -123,7 +123,7 @@ async fn sqlite_file_repeated_idempotency_key_returns_the_original_job() {
     drop(first_runtime);
 
     let second_runtime = RuntimeSdk::sqlite_file(&path_str).await.unwrap();
-    let second = submit_key(&second_runtime, 2, "order-7").await;
+    let second = submit_key(&second_runtime, 1, "order-7").await;
     assert_eq!(first, second);
     let job = second_runtime.get_job(&first).await.unwrap().unwrap();
     assert_eq!(job.idempotency_key, "order-7");
@@ -286,7 +286,7 @@ async fn surreal_kv_repeated_idempotency_key_returns_the_original_job() {
         RuntimeSdk::surreal_kv(path.to_string_lossy().as_ref(), "stasis", "runtime")
             .await
             .unwrap();
-    let second = submit_key(&second_runtime, 2, "order-7").await;
+    let second = submit_key(&second_runtime, 1, "order-7").await;
     assert_eq!(first, second);
     let distinct = submit(&second_runtime, 3).await;
     assert_ne!(distinct, first);

@@ -17,7 +17,7 @@ pub struct EchoTool;
 
 #[async_trait]
 impl StasisTool for EchoTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "sim_echo"
     }
 
