@@ -28,10 +28,10 @@ cargo add stasis-rs --features full
 ```
 
 ```toml
-stasis-rs = { version = "0.18", features = ["full"] }
+stasis-rs = { version = "0.19", features = ["full"] }
 ```
 
-The crate is published as `stasis-rs` 0.18.0 and imported as `stasis`. Requires Rust 1.94+. `native` is an alias of `full`, so existing `features = ["native"]` manifests keep the same graph.
+The crate is published as `stasis-rs` 0.19.0 and imported as `stasis`. Requires Rust 1.94+. `native` is an alias of `full`, so existing `features = ["native"]` manifests keep the same graph.
 
 ## Quick start
 
@@ -686,7 +686,7 @@ Default features are empty. `cargo add stasis-rs` builds the in-memory kernel.
 | `transport-kafka`, `transport-rabbitmq` | Kafka and RabbitMQ delivery |
 | `otel` | OpenTelemetry export |
 
-`stasis-rs = { version = "0.18", features = ["full"] }` restores the 0.16 default graph. `--no-default-features` is the same as the default, including on `wasm32`. Do not enable `native`, `full`, `surreal-native`, or `grapheme-host` on `wasm32`.
+`stasis-rs = { version = "0.19", features = ["full"] }` restores the 0.16 default graph. `--no-default-features` is the same as the default, including on `wasm32`. Do not enable `native`, `full`, `surreal-native`, or `grapheme-host` on `wasm32`.
 
 ## How Stasis is tested
 

@@ -19,7 +19,7 @@ Pick a feature set, a store, and a process that runs `worker()`.
 The default build is the in-memory kernel. A single host that should look like the 0.16 stack uses `full`:
 
 ```toml
-stasis-rs = { version = "0.18", features = ["full"] }
+stasis-rs = { version = "0.19", features = ["full"] }
 ```
 
 `native` is an alias of `full`. Add `transport-rabbitmq` when the host consumes from RabbitMQ. Do not enable `full` on `wasm32`. The flag table is [Feature flags](./feature-flags.md). The store table is [Storage backends](./storage-backends.md).
