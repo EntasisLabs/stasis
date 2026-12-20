@@ -165,21 +165,16 @@ impl JobContract {
             return Err(conflict("placement constraints"));
         }
 
-        let description = reconcile_optional(
-            &self.description,
-            &incoming.description,
-            || conflict("description"),
-        )?;
-        let input_schema = reconcile_optional(
-            &self.input_schema,
-            &incoming.input_schema,
-            || conflict("input_schema"),
-        )?;
-        let output_schema = reconcile_optional(
-            &self.output_schema,
-            &incoming.output_schema,
-            || conflict("output_schema"),
-        )?;
+        let description = reconcile_optional(&self.description, &incoming.description, || {
+            conflict("description")
+        })?;
+        let input_schema = reconcile_optional(&self.input_schema, &incoming.input_schema, || {
+            conflict("input_schema")
+        })?;
+        let output_schema =
+            reconcile_optional(&self.output_schema, &incoming.output_schema, || {
+                conflict("output_schema")
+            })?;
 
         Ok(JobContract {
             name: self.name.clone(),

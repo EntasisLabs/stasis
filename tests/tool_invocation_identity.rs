@@ -39,11 +39,10 @@ async fn make_runtimes(prefix: &str) -> Vec<(&'static str, RuntimeSdk)> {
 
     #[cfg(feature = "sqlite")]
     {
-        let sqlite = RuntimeSdk::from_builder(StasisRuntimeBuilder::new(
-            RuntimeBackend::sqlite_memory(),
-        ))
-        .await
-        .expect("sqlite runtime");
+        let sqlite =
+            RuntimeSdk::from_builder(StasisRuntimeBuilder::new(RuntimeBackend::sqlite_memory()))
+                .await
+                .expect("sqlite runtime");
         runtimes.push(("sqlite", sqlite));
     }
 
@@ -91,7 +90,10 @@ fn idempotency_key_avoids_delimiter_ambiguity_and_isolates_scopes() {
         .idempotency_key_for_tool("billing.charge")
         .expect("key");
     assert_eq!(s1, s1_retry, "retry attempt must keep identical key");
-    assert_ne!(s1, s2, "different execution scopes must produce distinct keys");
+    assert_ne!(
+        s1, s2,
+        "different execution scopes must produce distinct keys"
+    );
 
     assert!(
         ToolContext::default()
@@ -159,7 +161,10 @@ async fn scoped_invocations_isolate_executions_dedup_retries_and_reject_conflict
         );
 
         // 3. Retry of same logical invocation (new attempt & trace_id) -> same durable job.
-        let exec_a_retry = exec_a.clone().with_attempt(2).with_trace_id("trace-retry-2");
+        let exec_a_retry = exec_a
+            .clone()
+            .with_attempt(2)
+            .with_trace_id("trace-retry-2");
         let r_a2 = registry
             .invoke_tool_with_context(
                 "hardening.invoice_job",
@@ -247,7 +252,6 @@ async fn scoped_invocations_isolate_executions_dedup_retries_and_reject_conflict
 mod tool_loop_identity_tests {
     use super::*;
     use serde_json::Value;
-    use std::sync::{Arc, Mutex};
     use stasis::application::orchestration::prompt_pipeline::{
         PromptExecutionContext, PromptExecutionPipeline,
     };
@@ -255,7 +259,10 @@ mod tool_loop_identity_tests {
         ToolCallMode, ToolLoopExecutionRequest, ToolLoopExecutionScope, ToolLoopPipeline,
     };
     use stasis::ports::outbound::ai_chat_client::AiChatClient;
-    use stasis::ports::outbound::portable_chat::{ChatOptions, ChatRequest, ChatResponse, ToolCall};
+    use stasis::ports::outbound::portable_chat::{
+        ChatOptions, ChatRequest, ChatResponse, ToolCall,
+    };
+    use std::sync::{Arc, Mutex};
 
     struct ScriptedChatClient {
         responses: Mutex<std::collections::VecDeque<ChatResponse>>,
@@ -330,7 +337,10 @@ mod tool_loop_identity_tests {
 
             let first = pipeline.execute(req.clone()).await.expect("fallback 1");
             let second = pipeline.execute(req).await.expect("fallback 2");
-            assert_eq!(first.termination_reason, "legacy_fallback_no_model_tool_call");
+            assert_eq!(
+                first.termination_reason,
+                "legacy_fallback_no_model_tool_call"
+            );
             assert_eq!(
                 second.termination_reason,
                 "legacy_fallback_no_model_tool_call"
@@ -352,7 +362,7 @@ mod tool_loop_identity_tests {
 
     #[tokio::test]
     async fn reused_provider_call_ids_across_rounds_and_runs_are_isolated_while_scoped_retry_dedups()
-    {
+     {
         for (backend, runtime) in make_runtimes("provider_reuse").await {
             let registry = Arc::new(
                 InMemoryToolRegistry::builder()
@@ -412,10 +422,8 @@ mod tool_loop_identity_tests {
                 make_call(),
                 text_response("done retry"),
             ]));
-            let pipeline_retry = ToolLoopPipeline::new(
-                PromptExecutionPipeline::new(client_retry),
-                registry.clone(),
-            );
+            let pipeline_retry =
+                ToolLoopPipeline::new(PromptExecutionPipeline::new(client_retry), registry.clone());
             let retry_run = pipeline_retry
                 .execute_scoped(req.clone(), scope_a.with_attempt(2))
                 .await

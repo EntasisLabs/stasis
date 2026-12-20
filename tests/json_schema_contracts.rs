@@ -275,7 +275,10 @@ async fn complete_root_schemas_preserve_definitions_and_resolve_all_refs_across_
             })
         },
     );
-    assert_all_refs_resolve("FunctionTool.input_schema", &fn_tool.input_schema().unwrap());
+    assert_all_refs_resolve(
+        "FunctionTool.input_schema",
+        &fn_tool.input_schema().unwrap(),
+    );
     assert_all_refs_resolve(
         "FunctionTool.output_schema",
         &fn_tool.output_schema().unwrap(),
@@ -436,7 +439,12 @@ async fn job_tool_output_schemas_accurately_describe_enqueue_and_wait_receipts_w
         .invoke_tool("schema.process_document", sample_input.clone())
         .await
         .expect("enqueue invoke");
-    assert_matches_schema("enqueue_resp", &enqueue_schema, &enqueue_schema, &enqueue_resp);
+    assert_matches_schema(
+        "enqueue_resp",
+        &enqueue_schema,
+        &enqueue_schema,
+        &enqueue_resp,
+    );
     let parsed_enqueue: JobSubmissionReceipt =
         serde_json::from_value(enqueue_resp).expect("deserializes as JobSubmissionReceipt");
     assert_eq!(
@@ -483,7 +491,10 @@ async fn job_tool_output_schemas_accurately_describe_enqueue_and_wait_receipts_w
         })
         .poll_interval(Duration::from_millis(5));
     let timeout_schema = StasisTool::output_schema(&timeout_tool).unwrap();
-    let timeout_resp = timeout_tool.invoke(sample_input).await.expect("timeout invoke");
+    let timeout_resp = timeout_tool
+        .invoke(sample_input)
+        .await
+        .expect("timeout invoke");
     assert_matches_schema(
         "wait_resp_timeout",
         &timeout_schema,

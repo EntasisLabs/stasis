@@ -424,7 +424,10 @@ async fn typed_handle_enforces_contract_name_version_malformed_and_legacy_across
         // 1. Wrong contract name handle -> rejected on EVERY observation & mutation method.
         let wrong_name = runtime.job_handle::<InternalSecretJob>(&job_id);
         assert!(
-            matches!(wrong_name.job().await, Err(StasisError::ContractMismatch(_))),
+            matches!(
+                wrong_name.job().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
             "{backend}: job() must reject wrong contract name"
         );
         assert!(
@@ -602,7 +605,9 @@ async fn stale_handle_cannot_observe_or_cancel_replacement_incarnation_on_reused
             .submit()
             .await
             .unwrap();
-        let inc1 = h1.incarnation().expect("submitted handle binds incarnation");
+        let inc1 = h1
+            .incarnation()
+            .expect("submitted handle binds incarnation");
         assert!(inc1 >= 1, "{backend}: incarnation must be >= 1");
 
         // Complete the original job, delete it (terminal-only), and submit a replacement reusing the same ID.
@@ -688,9 +693,8 @@ async fn concurrent_delete_recreate_and_stale_cancel_never_mutates_replacement()
             let id_replace = job_id.clone();
             let h1_cancel = h1.clone();
 
-            let (cancel_res, h2) = tokio::join!(
-                async move { h1_cancel.cancel().await },
-                async move {
+            let (cancel_res, h2) =
+                tokio::join!(async move { h1_cancel.cancel().await }, async move {
                     assert!(rt_replace.delete(&id_replace).await.unwrap());
                     rt_replace
                         .enqueue_job(GenerateReport {
@@ -701,8 +705,7 @@ async fn concurrent_delete_recreate_and_stale_cancel_never_mutates_replacement()
                         .submit()
                         .await
                         .unwrap()
-                }
-            );
+                });
 
             // Either h1 saw terminal incarnation 1 (Ok(false)), saw missing between
             // delete and submit (Ok(false)), OR saw incarnation 2 and failed with ContractMismatch.
@@ -722,4 +725,3 @@ async fn concurrent_delete_recreate_and_stale_cancel_never_mutates_replacement()
         }
     }
 }
-

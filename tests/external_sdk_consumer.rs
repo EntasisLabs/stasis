@@ -312,8 +312,8 @@ async fn run_external_application_workflow(backend_label: &str, runtime: StasisR
         .with(lookup_doc)
         .with(dynamic_ping);
 
-    let enqueue_job_tool = JobTool::<ProcessDocument>::with_schemas(runtime.clone())
-        .name("process_document_enqueue");
+    let enqueue_job_tool =
+        JobTool::<ProcessDocument>::with_schemas(runtime.clone()).name("process_document_enqueue");
     let wait_job_tool = JobTool::<ProcessDocument>::with_schemas(runtime.clone())
         .name("process_document_wait")
         .execution_mode(JobExecutionMode::Wait {
@@ -454,9 +454,7 @@ async fn run_external_application_workflow(backend_label: &str, runtime: StasisR
 
 #[tokio::test]
 async fn external_sdk_workflow_runs_identically_on_in_memory() {
-    let runtime = StasisRuntime::in_memory()
-        .await
-        .expect("in-memory runtime");
+    let runtime = StasisRuntime::in_memory().await.expect("in-memory runtime");
     run_external_application_workflow("in-memory", runtime).await;
 }
 

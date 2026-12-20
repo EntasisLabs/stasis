@@ -548,4 +548,3 @@ async fn concurrent_schema_and_contract_registration_converges_safely() {
         .expect("contract present");
     assert!(contract.input_schema.is_some());
 }
-

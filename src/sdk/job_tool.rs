@@ -392,10 +392,7 @@ fn embed_job_output_schema(outer: &mut Value, mut embedded: Value) {
     rewrite_schema_refs(&mut embedded, &rename_map);
     for (orig_name, mut def_schema) in extracted_defs {
         rewrite_schema_refs(&mut def_schema, &rename_map);
-        let target_name = rename_map
-            .get(&orig_name)
-            .cloned()
-            .unwrap_or(orig_name);
+        let target_name = rename_map.get(&orig_name).cloned().unwrap_or(orig_name);
         outer_defs_map.insert(target_name, def_schema);
     }
 
