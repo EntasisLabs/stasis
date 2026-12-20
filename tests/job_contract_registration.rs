@@ -371,3 +371,181 @@ async fn existing_manual_stasis_job_without_schema_remains_compatible() {
     assert!(contract.input_schema.is_none());
     assert!(contract.output_schema.is_none());
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+struct SchemaEnrichableJob {
+    tenant_id: String,
+    batch_size: u32,
+}
+
+impl StasisJob for SchemaEnrichableJob {
+    const NAME: &'static str = "example.schema_enrichable";
+    const VERSION: u32 = 1;
+    type Output = String;
+
+    fn declaration() -> JobDeclaration {
+        JobDeclaration::default().queue("enrich").priority(50)
+    }
+}
+
+struct SchemaEnrichableConsumer;
+
+#[async_trait::async_trait]
+impl JobConsumer<SchemaEnrichableJob> for SchemaEnrichableConsumer {
+    async fn consume(&self, payload: SchemaEnrichableJob, _ctx: JobContext) -> JobResult<String> {
+        Ok(format!("{}:{}", payload.tenant_id, payload.batch_size))
+    }
+}
+
+#[tokio::test]
+async fn schema_and_consumer_registration_compose_in_both_orders() {
+    // Order 1: register_job_with_schema -> register_consumer -> register_job (no schema).
+    let rt_a = RuntimeSdk::in_memory().await.unwrap();
+    rt_a.register_job_with_schema::<SchemaEnrichableJob>()
+        .expect("schema first");
+    assert!(
+        !rt_a
+            .jobs()
+            .has_local_consumer("example.schema_enrichable", 1)
+            .unwrap()
+    );
+    rt_a.register_consumer::<SchemaEnrichableJob, _>(SchemaEnrichableConsumer)
+        .expect("consumer after schema must succeed");
+    // Later schema-less registration must preserve existing schema and consumer status.
+    rt_a.register_job::<SchemaEnrichableJob>()
+        .expect("subsequent plain register_job must preserve schema");
+
+    // Order 2: register_consumer -> register_job_with_schema -> register_job.
+    let rt_b = RuntimeSdk::in_memory().await.unwrap();
+    rt_b.register_consumer::<SchemaEnrichableJob, _>(SchemaEnrichableConsumer)
+        .expect("consumer first");
+    assert!(
+        rt_b.jobs()
+            .describe("example.schema_enrichable", 1)
+            .unwrap()
+            .expect("exists")
+            .input_schema
+            .is_none()
+    );
+    rt_b.register_job_with_schema::<SchemaEnrichableJob>()
+        .expect("schema enrichment after consumer must succeed");
+    rt_b.register_job::<SchemaEnrichableJob>()
+        .expect("repeat plain register_job");
+
+    let status_a = rt_a
+        .jobs()
+        .describe_status("example.schema_enrichable", 1)
+        .unwrap()
+        .expect("status a");
+    let status_b = rt_b
+        .jobs()
+        .describe_status("example.schema_enrichable", 1)
+        .unwrap()
+        .expect("status b");
+    assert_eq!(
+        status_a, status_b,
+        "both registration orders must produce identical contract and consumer metadata"
+    );
+    assert!(status_a.has_local_consumer);
+    assert!(status_a.contract.input_schema.is_some());
+}
+
+#[tokio::test]
+async fn incompatible_schema_or_execution_semantics_fail_without_partial_mutation() {
+    let runtime = RuntimeSdk::in_memory().await.unwrap();
+    let base = SchemaEnrichableJob::contract()
+        .with_description("Original description")
+        .with_input_schema(serde_json::json!({
+            "type": "object",
+            "required": ["tenant_id"],
+            "properties": { "tenant_id": { "type": "string" } }
+        }));
+    runtime
+        .register_job_contract(base.clone())
+        .expect("register base");
+
+    // Enrich absent output_schema -> allowed.
+    let output_schema = serde_json::json!({ "type": "string" });
+    runtime
+        .register_job_contract(
+            SchemaEnrichableJob::contract().with_output_schema(output_schema.clone()),
+        )
+        .expect("enrich output schema");
+
+    let expected = base.with_output_schema(output_schema);
+    assert_eq!(
+        runtime
+            .jobs()
+            .describe("example.schema_enrichable", 1)
+            .unwrap()
+            .unwrap(),
+        expected
+    );
+
+    // Incompatible input_schema -> rejected without mutating registry.
+    let bad_input = SchemaEnrichableJob::contract().with_input_schema(serde_json::json!({
+        "type": "object",
+        "properties": { "different": { "type": "integer" } }
+    }));
+    let err = runtime
+        .register_job_contract(bad_input)
+        .expect_err("incompatible input schema must fail");
+    assert!(matches!(err, StasisError::ContractConflict(_)));
+
+    // Incompatible description -> rejected.
+    let bad_desc = SchemaEnrichableJob::contract().with_description("Other description");
+    let err = runtime
+        .register_job_contract(bad_desc)
+        .expect_err("incompatible description must fail");
+    assert!(matches!(err, StasisError::ContractConflict(_)));
+
+    // Incompatible execution semantics (priority, queue, timeout) -> rejected.
+    let mut bad_priority = SchemaEnrichableJob::contract();
+    bad_priority.priority = 999;
+    let err = runtime
+        .register_job_contract(bad_priority)
+        .expect_err("incompatible priority must fail");
+    assert!(matches!(err, StasisError::ContractConflict(_)));
+
+    let mut bad_timeout = SchemaEnrichableJob::contract();
+    bad_timeout.timeout = Some(Duration::from_secs(10));
+    let err = runtime
+        .register_job_contract(bad_timeout)
+        .expect_err("incompatible timeout must fail");
+    assert!(matches!(err, StasisError::ContractConflict(_)));
+
+    // Registry state must remain completely untouched after all failed attempts.
+    let status = runtime
+        .jobs()
+        .describe_status("example.schema_enrichable", 1)
+        .unwrap()
+        .expect("status");
+    assert_eq!(status.contract, expected);
+    assert!(!status.has_local_consumer);
+}
+
+#[tokio::test]
+async fn concurrent_schema_and_contract_registration_converges_safely() {
+    let runtime = RuntimeSdk::in_memory().await.unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..16 {
+        let rt = runtime.clone();
+        tasks.push(tokio::spawn(async move {
+            if i % 2 == 0 {
+                rt.register_job_with_schema::<SchemaEnrichableJob>()
+            } else {
+                rt.register_job::<SchemaEnrichableJob>()
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.expect("join").expect("concurrent register");
+    }
+    let contract = runtime
+        .jobs()
+        .describe("example.schema_enrichable", 1)
+        .unwrap()
+        .expect("contract present");
+    assert!(contract.input_schema.is_some());
+}
+

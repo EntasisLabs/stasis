@@ -122,6 +122,91 @@ impl JobContract {
         self.description = Some(description.into());
         self
     }
+
+    /// Reconciles an existing registered contract with an incoming registration under the
+    /// same `(name, version)`.
+    ///
+    /// - Contract identity (`name`, `version`) and execution semantics (`queue`, `priority`,
+    ///   `retry`, `timeout`, `placement`) must match strictly.
+    /// - Optional schema and descriptive metadata (`input_schema`, `output_schema`,
+    ///   `description`) compose deterministically: absent metadata is enriched by present
+    ///   metadata, present metadata is preserved when the incoming registration omits it,
+    ///   identical values are accepted, and conflicting values fail with
+    ///   [`crate::domain::errors::StasisError::ContractConflict`].
+    pub fn reconcile(&self, incoming: &JobContract) -> crate::domain::errors::Result<JobContract> {
+        use crate::domain::errors::StasisError;
+
+        let conflict = |field: &str| {
+            StasisError::ContractConflict(format!(
+                "incompatible job contract for '{}' version {}: conflicting {field}",
+                self.name, self.version
+            ))
+        };
+
+        if self.name != incoming.name || self.version != incoming.version {
+            return Err(StasisError::ContractConflict(format!(
+                "job contract identity mismatch: '{}' v{} vs '{}' v{}",
+                self.name, self.version, incoming.name, incoming.version
+            )));
+        }
+        if self.queue != incoming.queue {
+            return Err(conflict("queue"));
+        }
+        if self.priority != incoming.priority {
+            return Err(conflict("priority"));
+        }
+        if self.retry != incoming.retry {
+            return Err(conflict("retry policy"));
+        }
+        if self.timeout != incoming.timeout {
+            return Err(conflict("timeout"));
+        }
+        if self.placement != incoming.placement {
+            return Err(conflict("placement constraints"));
+        }
+
+        let description = reconcile_optional(
+            &self.description,
+            &incoming.description,
+            || conflict("description"),
+        )?;
+        let input_schema = reconcile_optional(
+            &self.input_schema,
+            &incoming.input_schema,
+            || conflict("input_schema"),
+        )?;
+        let output_schema = reconcile_optional(
+            &self.output_schema,
+            &incoming.output_schema,
+            || conflict("output_schema"),
+        )?;
+
+        Ok(JobContract {
+            name: self.name.clone(),
+            version: self.version,
+            description,
+            input_schema,
+            output_schema,
+            queue: self.queue.clone(),
+            priority: self.priority,
+            retry: self.retry.clone(),
+            timeout: self.timeout,
+            placement: self.placement.clone(),
+        })
+    }
+}
+
+fn reconcile_optional<T: Clone + PartialEq>(
+    existing: &Option<T>,
+    incoming: &Option<T>,
+    on_conflict: impl FnOnce() -> crate::domain::errors::StasisError,
+) -> crate::domain::errors::Result<Option<T>> {
+    match (existing, incoming) {
+        (None, None) => Ok(None),
+        (None, Some(value)) | (Some(value), None) => Ok(Some(value.clone())),
+        (Some(left), Some(right)) if left == right => Ok(Some(left.clone())),
+        (Some(_), Some(_)) => Err(on_conflict()),
+    }
 }
 
 /// Portable contract definition paired with local runtime consumer availability.

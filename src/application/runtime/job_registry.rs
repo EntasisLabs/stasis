@@ -32,36 +32,12 @@ impl JobContractRegistry {
 
     /// Registers a portable job contract without registering a local executable consumer.
     ///
-    /// Equivalent repeated registration is idempotent. An incompatible contract under
-    /// the same `(name, version)` fails with [`StasisError::ContractConflict`].
+    /// Compatible repeated registration enriches absent optional metadata (such as
+    /// schemas or descriptions) while preserving existing metadata. An incompatible
+    /// contract under the same `(name, version)` fails with [`StasisError::ContractConflict`]
+    /// without mutating existing registry state.
     pub fn register_contract(&self, contract: JobContract) -> Result<()> {
-        if contract.name.trim().is_empty() {
-            return Err(StasisError::ContractConflict(
-                "job contract name must not be empty".into(),
-            ));
-        }
-        let mut entries = self
-            .entries
-            .write()
-            .map_err(|_| StasisError::PortFailure("job contract registry lock poisoned".into()))?;
-        let key = (contract.name.clone(), contract.version);
-        if let Some(existing) = entries.get(&key) {
-            if existing.contract == contract {
-                return Ok(());
-            }
-            return Err(StasisError::ContractConflict(format!(
-                "incompatible job contract already registered for '{}' version {}",
-                contract.name, contract.version
-            )));
-        }
-        entries.insert(
-            key,
-            JobContractEntry {
-                contract,
-                has_local_consumer: false,
-            },
-        );
-        Ok(())
+        self.upsert_contract(contract, false)
     }
 
     /// Registers a typed job's contract without registering an executable consumer.
@@ -69,19 +45,23 @@ impl JobContractRegistry {
         self.register_contract(T::contract())
     }
 
-    /// Registers a typed job's contract, generating JSON Schema for the input type
-    /// when [`StasisJob::input_schema`] did not already provide one.
+    /// Registers a typed job's contract, generating a complete root JSON Schema for the
+    /// input type when [`StasisJob::input_schema`] did not already provide one.
     pub fn register_typed_with_schema<T: StasisJob + JsonSchema>(&self) -> Result<()> {
         let mut contract = T::contract();
         if contract.input_schema.is_none() {
-            let schema = schemars::schema_for!(T);
-            contract.input_schema = serde_json::to_value(schema.schema).ok();
+            contract.input_schema =
+                crate::application::orchestration::tools::json_schema_for::<T>();
         }
         self.register_contract(contract)
     }
 
-    /// Registers (or validates equivalence of) `contract` and marks local consumer availability.
+    /// Registers (or reconciles) `contract` and marks local consumer availability.
     pub fn register_contract_with_consumer(&self, contract: JobContract) -> Result<()> {
+        self.upsert_contract(contract, true)
+    }
+
+    fn upsert_contract(&self, contract: JobContract, mark_local_consumer: bool) -> Result<()> {
         if contract.name.trim().is_empty() {
             return Err(StasisError::ContractConflict(
                 "job contract name must not be empty".into(),
@@ -93,20 +73,18 @@ impl JobContractRegistry {
             .map_err(|_| StasisError::PortFailure("job contract registry lock poisoned".into()))?;
         let key = (contract.name.clone(), contract.version);
         if let Some(existing) = entries.get_mut(&key) {
-            if existing.contract != contract {
-                return Err(StasisError::ContractConflict(format!(
-                    "incompatible job contract already registered for '{}' version {}",
-                    contract.name, contract.version
-                )));
+            let reconciled = existing.contract.reconcile(&contract)?;
+            existing.contract = reconciled;
+            if mark_local_consumer {
+                existing.has_local_consumer = true;
             }
-            existing.has_local_consumer = true;
             return Ok(());
         }
         entries.insert(
             key,
             JobContractEntry {
                 contract,
-                has_local_consumer: true,
+                has_local_consumer: mark_local_consumer,
             },
         );
         Ok(())
