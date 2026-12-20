@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(all(feature = "llm-chat", not(feature = "llm-genai")))]
 use crate::ports::outbound::portable_chat::{ChatMessage, ChatRequest, ChatTool, ToolResponse};
@@ -11,11 +14,76 @@ use tokio::sync::mpsc;
 use crate::application::orchestration::prompt_pipeline::{
     PromptExecutionContext, PromptExecutionPipeline, PromptExecutionRequest,
 };
+use crate::application::orchestration::tool_context::ToolContext;
 use crate::application::orchestration::tool_registry::ToolRegistry;
 use crate::domain::errors::{Result, StasisError};
+use crate::domain::runtime::job::Job;
 use crate::ports::outbound::ai_chat_client::StreamDelta;
 
 const DEFAULT_MAX_TOOL_ROUNDS: usize = 10;
+
+/// Stable execution scope bound to one [`ToolLoopPipeline`] orchestration run.
+///
+/// Durable job handlers pass [`ToolLoopExecutionScope::from_job`] so retries of the same
+/// durable orchestration job retain stable tool invocation identities, while standalone
+/// runs receive a fresh collision-resistant ephemeral scope automatically.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolLoopExecutionScope {
+    pub execution_scope: String,
+    pub job_id: Option<String>,
+    pub attempt: Option<u32>,
+}
+
+impl ToolLoopExecutionScope {
+    pub fn new(execution_scope: impl Into<String>) -> Self {
+        Self {
+            execution_scope: execution_scope.into(),
+            job_id: None,
+            attempt: None,
+        }
+    }
+
+    pub fn from_job(job: &Job) -> Self {
+        Self {
+            execution_scope: format!("job:{}:inc:{}", job.id, job.incarnation),
+            job_id: Some(job.id.clone()),
+            attempt: Some(job.attempts.saturating_add(1)),
+        }
+    }
+
+    pub fn sub_scope(&self, label: &str, id: &str) -> Self {
+        Self {
+            execution_scope: format!("{}:{label}:{id}", self.execution_scope),
+            job_id: self.job_id.clone(),
+            attempt: self.attempt,
+        }
+    }
+
+    pub fn with_job_id(mut self, job_id: impl Into<String>) -> Self {
+        self.job_id = Some(job_id.into());
+        self
+    }
+
+    pub fn with_attempt(mut self, attempt: u32) -> Self {
+        self.attempt = Some(attempt);
+        self
+    }
+}
+
+fn allocate_ephemeral_execution_scope() -> String {
+    static PROCESS_SALT: OnceLock<(u64, u64)> = OnceLock::new();
+    static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let (hi, lo) = *PROCESS_SALT.get_or_init(|| {
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write(b"stasis.tool_loop.scope.hi");
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write(b"stasis.tool_loop.scope.lo");
+        (h1.finish(), h2.finish())
+    });
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("tool-loop:{hi:016x}{lo:016x}:{seq}")
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
 pub enum ToolCallMode {
@@ -96,6 +164,21 @@ impl ToolLoopPipeline {
         self.execute_with_defaults(request, Vec::new(), None).await
     }
 
+    pub async fn execute_scoped(
+        &self,
+        request: ToolLoopExecutionRequest,
+        scope: ToolLoopExecutionScope,
+    ) -> Result<ToolLoopExecutionResponse> {
+        self.execute_internal(
+            request,
+            Vec::new(),
+            None,
+            DEFAULT_MAX_TOOL_ROUNDS,
+            Some(scope),
+        )
+        .await
+    }
+
     pub async fn execute_with_prior_messages(
         &self,
         request: ToolLoopExecutionRequest,
@@ -131,8 +214,26 @@ impl ToolLoopPipeline {
         chunk_tx: Option<&mpsc::Sender<StreamDelta>>,
         max_tool_rounds: usize,
     ) -> Result<ToolLoopExecutionResponse> {
-        self.execute_internal(request, prior_messages, chunk_tx, max_tool_rounds)
+        self.execute_internal(request, prior_messages, chunk_tx, max_tool_rounds, None)
             .await
+    }
+
+    pub async fn execute_scoped_with_stream_prior_messages_max_rounds(
+        &self,
+        request: ToolLoopExecutionRequest,
+        prior_messages: Vec<ChatMessage>,
+        chunk_tx: Option<&mpsc::Sender<StreamDelta>>,
+        max_tool_rounds: usize,
+        scope: ToolLoopExecutionScope,
+    ) -> Result<ToolLoopExecutionResponse> {
+        self.execute_internal(
+            request,
+            prior_messages,
+            chunk_tx,
+            max_tool_rounds,
+            Some(scope),
+        )
+        .await
     }
 
     async fn execute_with_defaults(
@@ -141,8 +242,14 @@ impl ToolLoopPipeline {
         prior_messages: Vec<ChatMessage>,
         chunk_tx: Option<&mpsc::Sender<StreamDelta>>,
     ) -> Result<ToolLoopExecutionResponse> {
-        self.execute_internal(request, prior_messages, chunk_tx, DEFAULT_MAX_TOOL_ROUNDS)
-            .await
+        self.execute_internal(
+            request,
+            prior_messages,
+            chunk_tx,
+            DEFAULT_MAX_TOOL_ROUNDS,
+            None,
+        )
+        .await
     }
 
     async fn execute_internal(
@@ -151,6 +258,7 @@ impl ToolLoopPipeline {
         prior_messages: Vec<ChatMessage>,
         chunk_tx: Option<&mpsc::Sender<StreamDelta>>,
         max_tool_rounds: usize,
+        scope: Option<ToolLoopExecutionScope>,
     ) -> Result<ToolLoopExecutionResponse> {
         let ToolLoopExecutionRequest {
             user_prompt,
@@ -160,6 +268,11 @@ impl ToolLoopPipeline {
             tool_input,
             tool_call_mode,
         } = request;
+
+        let run_scope = scope.unwrap_or_else(|| {
+            ToolLoopExecutionScope::new(allocate_ephemeral_execution_scope())
+        });
+        let mut invocation_seq: u64 = 0;
 
         let max_tool_rounds = max_tool_rounds.max(1);
         let shared_inputs = ToolLoopSharedInputs {
@@ -275,17 +388,16 @@ impl ToolLoopPipeline {
 
                 messages.push(ChatMessage::from(tool_calls.clone()));
                 for call in tool_calls {
-                    let mut tool_ctx =
-                        crate::application::orchestration::tool_context::ToolContext::new(
-                            call.call_id.clone(),
-                        );
-                    let prompt_ctx = shared_inputs.context_clone();
-                    if let Some(correlation_id) = prompt_ctx.correlation_id {
-                        tool_ctx = tool_ctx.with_correlation_id(correlation_id);
-                    }
-                    if let Some(trace_id) = prompt_ctx.trace_id {
-                        tool_ctx = tool_ctx.with_trace_id(trace_id);
-                    }
+                    invocation_seq = invocation_seq.saturating_add(1);
+                    let invocation_id = format!(
+                        "round:{rounds_executed}:seq:{invocation_seq}:call:{}",
+                        call.call_id
+                    );
+                    let tool_ctx = Self::build_tool_context(
+                        invocation_id,
+                        &run_scope,
+                        shared_inputs.context_clone(),
+                    );
                     let tool_output = self
                         .tool_registry
                         .invoke_tool_with_context(&call.fn_name, call.fn_arguments.clone(), tool_ctx)
@@ -331,16 +443,16 @@ impl ToolLoopPipeline {
                 .await?
                 .text
         };
-        let mut fallback_ctx = crate::application::orchestration::tool_context::ToolContext::new(
-            format!("fallback:{}", shared_inputs.selected_tool_name()),
+        invocation_seq = invocation_seq.saturating_add(1);
+        let fallback_invocation_id = format!(
+            "fallback:seq:{invocation_seq}:tool:{}",
+            shared_inputs.selected_tool_name()
         );
-        let prompt_ctx = shared_inputs.context_clone();
-        if let Some(correlation_id) = prompt_ctx.correlation_id {
-            fallback_ctx = fallback_ctx.with_correlation_id(correlation_id);
-        }
-        if let Some(trace_id) = prompt_ctx.trace_id {
-            fallback_ctx = fallback_ctx.with_trace_id(trace_id);
-        }
+        let fallback_ctx = Self::build_tool_context(
+            fallback_invocation_id,
+            &run_scope,
+            shared_inputs.context_clone(),
+        );
         let tool_output = self
             .tool_registry
             .invoke_tool_with_context(
@@ -383,6 +495,28 @@ impl ToolLoopPipeline {
             rounds_executed,
             termination_reason: "legacy_fallback_no_model_tool_call".to_string(),
         })
+    }
+
+    fn build_tool_context(
+        invocation_id: String,
+        run_scope: &ToolLoopExecutionScope,
+        prompt_ctx: PromptExecutionContext,
+    ) -> ToolContext {
+        let mut tool_ctx =
+            ToolContext::new(invocation_id).with_execution_scope(run_scope.execution_scope.clone());
+        if let Some(job_id) = run_scope.job_id.as_ref() {
+            tool_ctx = tool_ctx.with_job_id(job_id.clone());
+        }
+        if let Some(attempt) = run_scope.attempt {
+            tool_ctx = tool_ctx.with_attempt(attempt);
+        }
+        if let Some(correlation_id) = prompt_ctx.correlation_id {
+            tool_ctx = tool_ctx.with_correlation_id(correlation_id);
+        }
+        if let Some(trace_id) = prompt_ctx.trace_id {
+            tool_ctx = tool_ctx.with_trace_id(trace_id);
+        }
+        tool_ctx
     }
 }
 

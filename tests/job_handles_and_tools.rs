@@ -403,3 +403,441 @@ async fn job_tool_enqueue_wait_policy_context_idempotency_and_explicit_exposure(
         );
     }
 }
+
+#[tokio::test]
+async fn typed_handle_enforces_contract_name_version_malformed_and_legacy_across_all_methods() {
+    for (backend, runtime) in all_runtimes("handle_contract_guard").await {
+        runtime
+            .register_consumer::<GenerateReport, _>(ReportConsumer)
+            .unwrap();
+
+        let real_handle = runtime
+            .enqueue_job(GenerateReport {
+                account_id: "acct-guard".into(),
+                fail: false,
+            })
+            .submit()
+            .await
+            .unwrap();
+        let job_id = real_handle.id().to_string();
+
+        // 1. Wrong contract name handle -> rejected on EVERY observation & mutation method.
+        let wrong_name = runtime.job_handle::<InternalSecretJob>(&job_id);
+        assert!(
+            matches!(
+                wrong_name.job().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: job() must reject wrong contract name"
+        );
+        assert!(
+            matches!(
+                wrong_name.status().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: status() must reject wrong contract name"
+        );
+        assert!(
+            matches!(
+                wrong_name.attempts().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: attempts() must reject wrong contract name"
+        );
+        assert!(
+            matches!(
+                wrong_name.result().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: result() must reject wrong contract name"
+        );
+        assert!(
+            matches!(
+                wrong_name.wait_timeout(Duration::from_millis(20)).await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: wait_timeout() must reject wrong contract name"
+        );
+        assert!(
+            matches!(
+                wrong_name.cancel().await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: cancel() must reject wrong contract name"
+        );
+
+        // 2. Wrong contract version (same name, v2 vs v1) -> rejected on EVERY method.
+        let wrong_ver = runtime.job_handle::<GenerateReportV2>(&job_id);
+        assert!(matches!(
+            runtime.attach_job::<GenerateReportV2>(&job_id).await,
+            Err(StasisError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            wrong_ver.job().await,
+            Err(StasisError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            wrong_ver.status().await,
+            Err(StasisError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            wrong_ver.attempts().await,
+            Err(StasisError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            wrong_ver.cancel().await,
+            Err(StasisError::ContractMismatch(_))
+        ));
+
+        // Original job must still be Enqueued (neither wrong handle cancelled it!).
+        assert_eq!(
+            real_handle.status().await.unwrap(),
+            Some(JobState::Enqueued),
+            "{backend}: wrong-contract cancel must not mutate original job"
+        );
+
+        // 3. Malformed envelopes and invalid JSON must NOT silently bypass validation.
+        let now = runtime.clock().now();
+        for (idx, bad_payload) in [
+            "not-json",
+            r#"{"version":"one","payload":{"account_id":"x","fail":false}}"#,
+            r#"{"version":1}"#,
+            r#"{"payload":{"account_id":"x","fail":false}}"#,
+            r#"{"unrelated_field":123}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad_id = format!("bad-env-{idx}");
+            runtime
+                .enqueue(stasis::domain::runtime::job::NewJob {
+                    id: bad_id.clone(),
+                    queue: "reports".into(),
+                    job_type: GenerateReport::NAME.into(),
+                    payload_ref: bad_payload.into(),
+                    priority: 100,
+                    max_attempts: 1,
+                    idempotency_key: format!("idem-bad-{idx}"),
+                    correlation_id: "corr-bad".into(),
+                    causation_id: "cause-bad".into(),
+                    trace_id: "trace-bad".into(),
+                    input_provenance: None,
+                    placement: Default::default(),
+                    scheduled_at: now,
+                    backoff_policy: Default::default(),
+                })
+                .await
+                .unwrap();
+
+            assert!(
+                matches!(
+                    runtime.attach_job::<GenerateReport>(&bad_id).await,
+                    Err(StasisError::ContractMismatch(_))
+                ),
+                "{backend}: attach_job must reject malformed payload '{bad_payload}'"
+            );
+            let h = runtime.job_handle::<GenerateReport>(&bad_id);
+            assert!(
+                matches!(h.status().await, Err(StasisError::ContractMismatch(_))),
+                "{backend}: status() must reject malformed payload '{bad_payload}'"
+            );
+            assert!(
+                matches!(h.cancel().await, Err(StasisError::ContractMismatch(_))),
+                "{backend}: cancel() must reject malformed payload '{bad_payload}'"
+            );
+        }
+
+        // 4. Legitimate legacy pre-versioned v1 raw JSON job: accepted by v1, rejected by v2.
+        let legacy_id = "legacy-v1-raw".to_string();
+        runtime
+            .enqueue(stasis::domain::runtime::job::NewJob {
+                id: legacy_id.clone(),
+                queue: "reports".into(),
+                job_type: GenerateReport::NAME.into(),
+                payload_ref: json!({ "account_id": "legacy-acct", "fail": false }).to_string(),
+                priority: 100,
+                max_attempts: 1,
+                idempotency_key: "legacy-1".into(),
+                correlation_id: "corr-legacy".into(),
+                causation_id: "cause-legacy".into(),
+                trace_id: "trace-legacy".into(),
+                input_provenance: None,
+                placement: Default::default(),
+                scheduled_at: now,
+                backoff_policy: Default::default(),
+            })
+            .await
+            .unwrap();
+
+        let legacy_v1 = runtime
+            .attach_job::<GenerateReport>(&legacy_id)
+            .await
+            .expect("legacy raw v1 job must be attachable by v1 handle");
+        assert_eq!(
+            legacy_v1.status().await.unwrap(),
+            Some(JobState::Enqueued),
+            "{backend}: legacy v1 status must work"
+        );
+        assert!(
+            matches!(
+                runtime.attach_job::<GenerateReportV2>(&legacy_id).await,
+                Err(StasisError::ContractMismatch(_))
+            ),
+            "{backend}: legacy raw payload must be rejected by v2 handle"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stale_handle_cannot_observe_or_cancel_replacement_incarnation_on_reused_id() {
+    for (backend, runtime) in all_runtimes("incarnation_fence").await {
+        runtime
+            .register_consumer::<GenerateReport, _>(ReportConsumer)
+            .unwrap();
+
+        let reused_id = "reused-report-id".to_string();
+        let h1 = runtime
+            .enqueue_job(GenerateReport {
+                account_id: "acct-inc-1".into(),
+                fail: false,
+            })
+            .job_id(reused_id.clone())
+            .submit()
+            .await
+            .unwrap();
+        let inc1 = h1
+            .incarnation()
+            .expect("submitted handle binds incarnation");
+        assert!(inc1 >= 1, "{backend}: incarnation must be >= 1");
+
+        // Complete the original job, delete it (terminal-only), and submit a replacement reusing the same ID.
+        runtime.process_once("reports", "w1").await.unwrap();
+        assert_eq!(h1.status().await.unwrap(), Some(JobState::Succeeded));
+        assert!(runtime.delete(&reused_id).await.unwrap(), "{backend}");
+        let h2 = runtime
+            .enqueue_job(GenerateReport {
+                account_id: "acct-inc-2".into(),
+                fail: false,
+            })
+            .job_id(reused_id.clone())
+            .submit()
+            .await
+            .unwrap();
+        let inc2 = h2.incarnation().expect("replacement binds incarnation");
+        assert!(
+            inc2 > inc1,
+            "{backend}: replacement incarnation ({inc2}) must exceed original ({inc1})"
+        );
+
+        // Stale handle h1 must be rejected on ALL operations and MUST NOT cancel h2!
+        assert!(
+            matches!(h1.job().await, Err(StasisError::ContractMismatch(_))),
+            "{backend}: stale handle job() must detect incarnation mismatch"
+        );
+        assert!(
+            matches!(h1.status().await, Err(StasisError::ContractMismatch(_))),
+            "{backend}: stale handle status() must detect incarnation mismatch"
+        );
+        assert!(
+            matches!(h1.attempts().await, Err(StasisError::ContractMismatch(_))),
+            "{backend}: stale handle attempts() must detect incarnation mismatch"
+        );
+        assert!(
+            matches!(h1.result().await, Err(StasisError::ContractMismatch(_))),
+            "{backend}: stale handle result() must detect incarnation mismatch"
+        );
+        assert!(
+            matches!(h1.cancel().await, Err(StasisError::ContractMismatch(_))),
+            "{backend}: stale handle cancel() must reject replacement incarnation"
+        );
+
+        // Replacement job h2 must still be Enqueued and execute cleanly!
+        assert_eq!(
+            h2.status().await.unwrap(),
+            Some(JobState::Enqueued),
+            "{backend}: stale cancel must not mutate replacement job"
+        );
+        runtime.process_once("reports", "w1").await.unwrap();
+        assert_eq!(
+            h2.result().await.unwrap(),
+            JobOutcome::Succeeded(ReportOutput {
+                url: format!("https://reports.local/acct-inc-2/{reused_id}"),
+            }),
+            "{backend}: replacement job must complete normally"
+        );
+    }
+}
+
+#[tokio::test]
+async fn concurrent_delete_recreate_and_stale_cancel_never_mutates_replacement() {
+    for (backend, runtime) in all_runtimes("incarnation_race").await {
+        runtime
+            .register_consumer::<GenerateReport, _>(ReportConsumer)
+            .unwrap();
+        for round in 0..8 {
+            let job_id = format!("race-id-{round}");
+            let h1 = runtime
+                .enqueue_job(GenerateReport {
+                    account_id: format!("orig-{round}"),
+                    fail: false,
+                })
+                .job_id(job_id.clone())
+                .submit()
+                .await
+                .unwrap();
+
+            // Finish incarnation 1 so it becomes eligible for deletion/pruning.
+            runtime.process_once("reports", "w1").await.unwrap();
+
+            let rt_replace = runtime.clone();
+            let id_replace = job_id.clone();
+            let h1_cancel = h1.clone();
+
+            let (cancel_res, h2) =
+                tokio::join!(async move { h1_cancel.cancel().await }, async move {
+                    assert!(rt_replace.delete(&id_replace).await.unwrap());
+                    rt_replace
+                        .enqueue_job(GenerateReport {
+                            account_id: format!("repl-{round}"),
+                            fail: false,
+                        })
+                        .job_id(id_replace)
+                        .submit()
+                        .await
+                        .unwrap()
+                });
+
+            // Either h1 saw terminal incarnation 1 (Ok(false)), saw missing between
+            // delete and submit (Ok(false)), OR saw incarnation 2 and failed with ContractMismatch.
+            match cancel_res {
+                Ok(false) | Err(StasisError::ContractMismatch(_)) => {}
+                other => panic!("{backend}: unexpected cancel result: {other:?}"),
+            }
+
+            // In ALL interleavings, replacement incarnation h2 MUST remain Enqueued (never canceled)!
+            assert_eq!(
+                h2.status().await.unwrap(),
+                Some(JobState::Enqueued),
+                "{backend}: round {round}: replacement incarnation must never be cancelled by stale handle"
+            );
+            // Clean up replacement job before next round.
+            assert!(h2.cancel().await.unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn default_cancel_execution_fenced_fails_closed_without_non_atomic_fallback() {
+    use chrono::{DateTime, Utc};
+    use stasis::application::runtime::in_memory_runtime::InMemoryJobStore;
+    use stasis::domain::runtime::job::{Job, NewJob};
+    use stasis::domain::runtime::placement::WorkerCapabilities;
+    use stasis::ports::outbound::runtime::job_store::JobStore;
+
+    /// Minimal custom `JobStore` delegating `get` and `cancel_execution` but
+    /// deliberately NOT overriding `cancel_execution_fenced`.
+    struct UnfencedCustomStore {
+        inner: InMemoryJobStore,
+    }
+
+    #[async_trait]
+    impl JobStore for UnfencedCustomStore {
+        async fn insert(&self, job: Job) -> stasis::domain::errors::Result<()> {
+            self.inner.insert(job).await
+        }
+        async fn save(&self, job: Job) -> stasis::domain::errors::Result<()> {
+            self.inner.save(job).await
+        }
+        async fn get(&self, id: &str) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner.get(id).await
+        }
+        async fn lease_due(
+            &self,
+            queue: &str,
+            worker_id: &str,
+            now: DateTime<Utc>,
+            lease_seconds: i64,
+            worker: &WorkerCapabilities,
+        ) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner
+                .lease_due(queue, worker_id, now, lease_seconds, worker)
+                .await
+        }
+        async fn heartbeat(
+            &self,
+            job_id: &str,
+            worker_id: &str,
+            now: DateTime<Utc>,
+            lease_seconds: i64,
+        ) -> stasis::domain::errors::Result<()> {
+            self.inner
+                .heartbeat(job_id, worker_id, now, lease_seconds)
+                .await
+        }
+        async fn list_by_state(&self, state: JobState) -> stasis::domain::errors::Result<Vec<Job>> {
+            self.inner.list_by_state(state).await
+        }
+        async fn list_expired_leases(
+            &self,
+            now: DateTime<Utc>,
+        ) -> stasis::domain::errors::Result<Vec<Job>> {
+            self.inner.list_expired_leases(now).await
+        }
+        async fn delete(&self, id: &str) -> stasis::domain::errors::Result<bool> {
+            self.inner.delete(id).await
+        }
+        async fn prune_terminal_before(
+            &self,
+            cutoff: DateTime<Utc>,
+        ) -> stasis::domain::errors::Result<usize> {
+            self.inner.prune_terminal_before(cutoff).await
+        }
+        async fn cancel_execution(
+            &self,
+            job_id: &str,
+        ) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner.cancel_execution(job_id).await
+        }
+    }
+
+    let store = UnfencedCustomStore {
+        inner: InMemoryJobStore::default(),
+    };
+    let job = NewJob {
+        id: "unfenced-1".into(),
+        queue: "reports".into(),
+        job_type: GenerateReport::NAME.into(),
+        payload_ref: stasis::application::runtime::typed_job::encode_typed_payload(
+            &GenerateReport {
+                account_id: "acct-1".into(),
+                fail: false,
+            },
+        )
+        .unwrap(),
+        priority: 100,
+        max_attempts: 1,
+        idempotency_key: "unfenced-1".into(),
+        correlation_id: "corr-1".into(),
+        causation_id: "cause-1".into(),
+        trace_id: "trace-1".into(),
+        input_provenance: None,
+        placement: Default::default(),
+        scheduled_at: Utc::now(),
+        backoff_policy: Default::default(),
+    }
+    .into_job();
+    store.insert(job).await.unwrap();
+
+    let err = store
+        .cancel_execution_fenced("unfenced-1", GenerateReport::NAME, Some(1), Some(1))
+        .await
+        .expect_err("default cancel_execution_fenced must fail closed");
+    assert!(
+        matches!(err, StasisError::PortFailure(_)),
+        "expected PortFailure, got {err:?}"
+    );
+
+    // Crucial: the stored job must NOT have been mutated by a non-atomic fallback.
+    let stored = store.get("unfenced-1").await.unwrap().unwrap();
+    assert_eq!(stored.state, JobState::Enqueued);
+}

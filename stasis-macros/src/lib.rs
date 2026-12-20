@@ -185,7 +185,7 @@ pub fn stasis_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
                 __assert_output_schema_traits::<#output_ty>();
 
                 let schema = #crate_path::macro_support::schemars::schema_for!(#output_ty);
-                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+                #crate_path::macro_support::serde_json::to_value(schema).ok()
             }
         }
     } else {
@@ -214,7 +214,7 @@ pub fn stasis_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
                 __assert_input_traits::<#input_ty>();
 
                 let schema = #crate_path::macro_support::schemars::schema_for!(#input_ty);
-                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+                #crate_path::macro_support::serde_json::to_value(schema).ok()
             }
 
             #output_schema_impl
@@ -643,7 +643,7 @@ pub fn derive_stasis_job(input: TokenStream) -> TokenStream {
         quote! {
             fn input_schema() -> ::core::option::Option<#crate_path::macro_support::serde_json::Value> {
                 let schema = #crate_path::macro_support::schemars::schema_for!(Self);
-                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+                #crate_path::macro_support::serde_json::to_value(schema).ok()
             }
         }
     } else {
@@ -654,7 +654,7 @@ pub fn derive_stasis_job(input: TokenStream) -> TokenStream {
         quote! {
             fn output_schema() -> ::core::option::Option<#crate_path::macro_support::serde_json::Value> {
                 let schema = #crate_path::macro_support::schemars::schema_for!(#output_ty);
-                #crate_path::macro_support::serde_json::to_value(schema.schema).ok()
+                #crate_path::macro_support::serde_json::to_value(schema).ok()
             }
         }
     } else {

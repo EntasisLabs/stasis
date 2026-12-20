@@ -92,10 +92,10 @@ pub fn encode_tool_output<O: Serialize>(tool_name: &str, output: O) -> Result<Va
     })
 }
 
-/// Generates a JSON Schema value for any [`JsonSchema`] type.
+/// Generates a complete root JSON Schema value (including `definitions` / `$defs`
+/// for nested `$ref` types) for any [`JsonSchema`] type.
 pub fn json_schema_for<T: JsonSchema>() -> Option<Value> {
-    let schema = schemars::schema_for!(T);
-    serde_json::to_value(schema.schema).ok()
+    serde_json::to_value(schemars::schema_for!(T)).ok()
 }
 
 fn wrap_typed_async_handler<I, O, E, F, Fut>(tool_name: String, handler: F) -> BoxedToolHandler

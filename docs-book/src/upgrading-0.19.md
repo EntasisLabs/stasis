@@ -80,3 +80,30 @@ In `0.19.0`, `InMemoryToolRegistry::register_tool` (and
 If your code exhaustively matches on `StasisError`, add arms for these
 variants (or use helper methods `is_conflict()`, `is_invalid_job_id()`,
 `is_cancelled()`).
+
+## 6. Complete root JSON Schema serialization
+
+In `0.18.x`, `#[stasis_tool]` and internal schema helpers serialized only
+`schemars::schema_for!(T).schema`, discarding root-level `definitions` / `$defs`
+for types with nested structs or enums.
+
+In `0.19.0`, `json_schema_for::<T>()`, `#[stasis_tool]`, `#[derive(StasisJob)]`,
+`FunctionTool`, `StatefulTool`, and `JobTool` serialize complete root JSON
+Schema documents (`$schema`, `definitions` / `$defs`, and resolvable `$ref`
+pointers). Tests or downstream snapshot assertions that compared raw tool
+schema JSON objects may observe the newly preserved `$schema` and `definitions`
+fields.
+
+## 7. Scoped tool invocation identity and `JobHandle` incarnation fencing
+
+- `JobTool` now derives its default idempotency key from
+  `ToolContext::idempotency_key_for_tool(&tool_name)`, which frames
+  `(tool_name, execution_scope, invocation_id)` with SHA-256 and ignores
+  `attempt`. Direct invocations with an empty `invocation_id` do not generate a
+  synthetic idempotency key unless explicitly configured.
+- `JobHandle<J>` validates contract name, contract version, typed envelope
+  well-formedness (accepting legacy unversioned JSON only for `VERSION == 1`
+  when deserializable as `J`), and bound native `incarnation` across every
+  method (`job`, `status`, `attempts`, `result`, `wait_timeout`, `cancel`),
+  using atomic backend incarnation fencing on `cancel()`.
+

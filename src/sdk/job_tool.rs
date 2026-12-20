@@ -11,6 +11,14 @@
 //! [`JobTool::admission_policy`] to enforce application-specific authorization, quota,
 //! or approval rules before any durable job is admitted.
 //!
+//! # Output schema contracts
+//!
+//! [`StasisTool::output_schema`] always describes the actual serialized tool receipt:
+//! - In [`JobExecutionMode::Enqueue`] mode, it advertises [`JobSubmissionReceipt`].
+//! - In [`JobExecutionMode::Wait`] mode, it advertises [`JobCompletionReceipt`] with
+//!   the underlying job's output schema embedded into `properties.output` (hoisting any
+//!   nested `$ref` definitions into the root document cleanly).
+//!
 //! # Avoiding worker pool deadlocks
 //!
 //! The default execution mode is [`JobExecutionMode::Enqueue`], which submits a durable
@@ -18,22 +26,79 @@
 //! for short-running jobs and **never** inside a job that submits work to the same
 //! single-worker queue (which would deadlock waiting for a worker slot).
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::application::orchestration::tool_context::ToolContext;
 use crate::application::orchestration::tool_registry::StasisTool;
-use crate::application::orchestration::tools::{decode_tool_input, json_schema_for};
+use crate::application::orchestration::tools::{
+    decode_tool_input, encode_tool_output, json_schema_for,
+};
 use crate::application::runtime::job_handle::JobWaitOutcome;
 use crate::domain::errors::Result;
-use crate::domain::runtime::job::JobState;
+use crate::domain::runtime::job::{JobId, JobState};
 use crate::domain::runtime::placement::PlacementConstraints;
 use crate::domain::runtime::typed_contract::{RetryPolicy, StasisJob};
 use crate::sdk::runtime_sdk::RuntimeSdk;
+
+/// Wire-format lifecycle status reported inside [`JobSubmissionReceipt`] and
+/// [`JobCompletionReceipt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobReceiptStatus {
+    Queued,
+    Leased,
+    Running,
+    Succeeded,
+    Failed,
+    DeadLetter,
+    Canceled,
+    Missing,
+}
+
+impl From<JobState> for JobReceiptStatus {
+    fn from(state: JobState) -> Self {
+        match state {
+            JobState::Enqueued => Self::Queued,
+            JobState::Leased => Self::Leased,
+            JobState::Running => Self::Running,
+            JobState::Succeeded => Self::Succeeded,
+            JobState::Failed => Self::Failed,
+            JobState::DeadLetter => Self::DeadLetter,
+            JobState::Canceled => Self::Canceled,
+        }
+    }
+}
+
+/// Serialized receipt returned by [`JobTool`] in [`JobExecutionMode::Enqueue`] mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobSubmissionReceipt {
+    pub job_id: JobId,
+    pub job_type: String,
+    pub contract_version: u32,
+    pub status: JobReceiptStatus,
+}
+
+/// Serialized receipt returned by [`JobTool`] in [`JobExecutionMode::Wait`] mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JobCompletionReceipt<O = Value> {
+    pub job_id: JobId,
+    pub job_type: String,
+    pub contract_version: u32,
+    pub status: JobReceiptStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<O>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+}
 
 /// Execution mode for [`JobTool`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +136,8 @@ pub struct JobTool<J: StasisJob> {
     name: String,
     description: Option<String>,
     input_schema: Option<Value>,
-    output_schema: Option<Value>,
+    job_output_schema: Option<Value>,
+    custom_output_schema: Option<Value>,
     execution_mode: JobExecutionMode,
     poll_interval: Duration,
     queue: Option<String>,
@@ -90,7 +156,8 @@ impl<J: StasisJob> Clone for JobTool<J> {
             name: self.name.clone(),
             description: self.description.clone(),
             input_schema: self.input_schema.clone(),
-            output_schema: self.output_schema.clone(),
+            job_output_schema: self.job_output_schema.clone(),
+            custom_output_schema: self.custom_output_schema.clone(),
             execution_mode: self.execution_mode,
             poll_interval: self.poll_interval,
             queue: self.queue.clone(),
@@ -109,6 +176,10 @@ impl<J: StasisJob> JobTool<J> {
     ///
     /// Uses `J::NAME`, `J::description()` / `J::declaration().description`, and any
     /// schemas provided by [`StasisJob::input_schema`] / [`StasisJob::output_schema`].
+    ///
+    /// Advertised tool output schemas describe the actual returned receipt
+    /// ([`JobSubmissionReceipt`] in enqueue mode; [`JobCompletionReceipt`] with `J`'s
+    /// output schema embedded in `properties.output` in wait mode).
     pub fn new(runtime: RuntimeSdk) -> Self {
         let declaration = J::declaration();
         let description = declaration
@@ -119,7 +190,8 @@ impl<J: StasisJob> JobTool<J> {
             name: J::NAME.to_string(),
             description,
             input_schema: J::input_schema(),
-            output_schema: J::output_schema(),
+            job_output_schema: J::output_schema(),
+            custom_output_schema: None,
             execution_mode: JobExecutionMode::Enqueue,
             poll_interval: Duration::from_millis(25),
             queue: None,
@@ -132,8 +204,8 @@ impl<J: StasisJob> JobTool<J> {
         }
     }
 
-    /// Creates a [`JobTool`] and automatically generates input JSON Schema from `J: JsonSchema`
-    /// when [`StasisJob::input_schema`] returned `None`.
+    /// Creates a [`JobTool`] and automatically generates a complete input JSON Schema
+    /// from `J: JsonSchema` when [`StasisJob::input_schema`] returned `None`.
     pub fn with_json_schema(runtime: RuntimeSdk) -> Self
     where
         J: JsonSchema,
@@ -141,6 +213,21 @@ impl<J: StasisJob> JobTool<J> {
         let mut tool = Self::new(runtime);
         if tool.input_schema.is_none() {
             tool.input_schema = json_schema_for::<J>();
+        }
+        tool
+    }
+
+    /// Creates a [`JobTool`] and generates complete input and nested job-output JSON
+    /// Schemas from `J: JsonSchema` and `J::Output: JsonSchema` when the job contract
+    /// did not already provide them.
+    pub fn with_schemas(runtime: RuntimeSdk) -> Self
+    where
+        J: JsonSchema,
+        J::Output: JsonSchema,
+    {
+        let mut tool = Self::with_json_schema(runtime);
+        if tool.job_output_schema.is_none() {
+            tool.job_output_schema = json_schema_for::<J::Output>();
         }
         tool
     }
@@ -163,13 +250,23 @@ impl<J: StasisJob> JobTool<J> {
         self
     }
 
-    /// Attaches an explicit output JSON Schema.
+    /// Attaches an explicit tool output JSON Schema, overriding the mode-derived receipt schema.
     pub fn output_schema(mut self, schema: Value) -> Self {
-        self.output_schema = Some(schema);
+        self.custom_output_schema = Some(schema);
+        self
+    }
+
+    /// Attaches an explicit schema for the underlying job's `J::Output`, embedded into
+    /// `properties.output` when running in [`JobExecutionMode::Wait`] mode.
+    pub fn job_output_schema(mut self, schema: Value) -> Self {
+        self.job_output_schema = Some(schema);
         self
     }
 
     /// Sets [`JobExecutionMode::Enqueue`] (default) or [`JobExecutionMode::Wait`].
+    ///
+    /// Changing the execution mode immediately updates the advertised receipt output schema
+    /// unless a custom override was supplied via [`Self::output_schema`].
     pub fn execution_mode(mut self, mode: JobExecutionMode) -> Self {
         self.execution_mode = mode;
         self
@@ -215,9 +312,9 @@ impl<J: StasisJob> JobTool<J> {
 
     /// Customizes how an idempotency key is derived from the typed payload and [`ToolContext`].
     ///
-    /// By default, when `context.invocation_id` is non-empty, `JobTool` derives a stable
-    /// idempotency key (`"tool:{tool_name}:{invocation_id}"`) so retries of the same tool
-    /// invocation return the original admitted job.
+    /// By default, `JobTool` delegates to [`ToolContext::idempotency_key_for_tool`],
+    /// producing an unambiguous scoped key when `context.invocation_id` is non-empty and
+    /// `None` (fresh submission per call) for unkeyed direct invocations.
     pub fn idempotency_key_fn<F>(mut self, f: F) -> Self
     where
         F: Fn(&J, &ToolContext) -> Option<String> + Send + Sync + 'static,
@@ -226,16 +323,114 @@ impl<J: StasisJob> JobTool<J> {
         self
     }
 
-    fn job_state_label(state: JobState) -> &'static str {
-        match state {
-            JobState::Enqueued => "queued",
-            JobState::Leased => "leased",
-            JobState::Running => "running",
-            JobState::Succeeded => "succeeded",
-            JobState::Failed => "failed",
-            JobState::DeadLetter => "dead_letter",
-            JobState::Canceled => "canceled",
+    fn effective_output_schema(&self) -> Option<Value> {
+        if let Some(custom) = self.custom_output_schema.as_ref() {
+            return Some(custom.clone());
         }
+        match self.execution_mode {
+            JobExecutionMode::Enqueue => json_schema_for::<JobSubmissionReceipt>(),
+            JobExecutionMode::Wait { .. } => {
+                let mut envelope = json_schema_for::<JobCompletionReceipt<Value>>()?;
+                if let Some(job_out) = self.job_output_schema.as_ref() {
+                    embed_job_output_schema(&mut envelope, job_out.clone());
+                }
+                Some(envelope)
+            }
+        }
+    }
+}
+
+/// Embeds a job output JSON Schema into the `output` property of a [`JobCompletionReceipt`]
+/// root schema, hoisting any root-level `definitions` / `$defs` into the outer schema's
+/// `definitions` map and rewriting `$ref` pointers collision-free.
+fn embed_job_output_schema(outer: &mut Value, mut embedded: Value) {
+    let Some(outer_obj) = outer.as_object_mut() else {
+        return;
+    };
+
+    let mut extracted_defs: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(embedded_obj) = embedded.as_object_mut() {
+        embedded_obj.remove("$schema");
+        for defs_key in ["definitions", "$defs"] {
+            if let Some(Value::Object(map)) = embedded_obj.remove(defs_key) {
+                for (name, def_schema) in map {
+                    extracted_defs.insert(name, def_schema);
+                }
+            }
+        }
+    }
+
+    let outer_defs = outer_obj
+        .entry("definitions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(outer_defs_map) = outer_defs.as_object_mut() else {
+        return;
+    };
+
+    // Build deterministic collision-free remap table for hoisted definitions.
+    let mut rename_map: BTreeMap<String, String> = BTreeMap::new();
+    for (orig_name, def_schema) in &extracted_defs {
+        let target_name = match outer_defs_map.get(orig_name) {
+            None => orig_name.clone(),
+            Some(existing) if existing == def_schema => orig_name.clone(),
+            Some(_) => {
+                let mut candidate = format!("JobOutput_{orig_name}");
+                let mut suffix = 2u32;
+                while outer_defs_map.contains_key(&candidate)
+                    || extracted_defs.contains_key(&candidate)
+                    || rename_map.values().any(|v| v == &candidate)
+                {
+                    candidate = format!("JobOutput_{orig_name}_{suffix}");
+                    suffix += 1;
+                }
+                candidate
+            }
+        };
+        rename_map.insert(orig_name.clone(), target_name);
+    }
+
+    rewrite_schema_refs(&mut embedded, &rename_map);
+    for (orig_name, mut def_schema) in extracted_defs {
+        rewrite_schema_refs(&mut def_schema, &rename_map);
+        let target_name = rename_map.get(&orig_name).cloned().unwrap_or(orig_name);
+        outer_defs_map.insert(target_name, def_schema);
+    }
+
+    // Wrap the embedded schema as nullable since `output` is omitted on failure/timeout/cancel.
+    let output_prop = serde_json::json!({
+        "anyOf": [
+            embedded,
+            { "type": "null" }
+        ]
+    });
+
+    if let Some(Value::Object(props)) = outer_obj.get_mut("properties") {
+        props.insert("output".to_string(), output_prop);
+    }
+}
+
+fn rewrite_schema_refs(value: &mut Value, rename_map: &BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(ref_str)) = map.get_mut("$ref") {
+                let orig_name = ref_str
+                    .strip_prefix("#/definitions/")
+                    .or_else(|| ref_str.strip_prefix("#/$defs/"));
+                if let Some(orig) = orig_name {
+                    let target = rename_map.get(orig).map(String::as_str).unwrap_or(orig);
+                    *ref_str = format!("#/definitions/{target}");
+                }
+            }
+            for child in map.values_mut() {
+                rewrite_schema_refs(child, rename_map);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_schema_refs(item, rename_map);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -255,7 +450,7 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
     }
 
     fn output_schema(&self) -> Option<Value> {
-        self.output_schema.clone()
+        self.effective_output_schema()
     }
 
     async fn invoke(&self, input: Value) -> Result<Value> {
@@ -276,13 +471,10 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
             policy.check(&payload, &context)?;
         }
 
-        // 3. Derive idempotency key from custom strategy or stable invocation_id.
+        // 3. Derive idempotency key from custom strategy or scoped invocation identity.
         let idempotency_key = match self.idempotency_key_fn.as_ref() {
             Some(f) => f(&payload, &context),
-            None if !context.invocation_id.is_empty() => {
-                Some(format!("tool:{}:{}", self.name, context.invocation_id))
-            }
-            None => None,
+            None => context.idempotency_key_for_tool(&self.name),
         };
 
         // 4. Construct typed submission preserving declaration defaults, overrides, and context.
@@ -320,21 +512,22 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
                 let status = handle
                     .status()
                     .await?
-                    .map(Self::job_state_label)
-                    .unwrap_or("missing");
-                Ok(json!({
-                    "job_id": job_id,
-                    "job_type": J::NAME,
-                    "contract_version": J::VERSION,
-                    "status": status,
-                }))
+                    .map(JobReceiptStatus::from)
+                    .unwrap_or(JobReceiptStatus::Missing);
+                let receipt = JobSubmissionReceipt {
+                    job_id,
+                    job_type: J::NAME.to_string(),
+                    contract_version: J::VERSION,
+                    status,
+                };
+                encode_tool_output(&self.name, receipt)
             }
             JobExecutionMode::Wait { timeout } => {
                 let effective_timeout = match context.remaining_time(self.runtime.clock().now()) {
                     Some(remaining) => timeout.min(remaining),
                     None => timeout,
                 };
-                match handle
+                let receipt: JobCompletionReceipt<J::Output> = match handle
                     .wait_timeout_with_cancellation(
                         effective_timeout,
                         self.poll_interval,
@@ -342,41 +535,53 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
                     )
                     .await?
                 {
-                    JobWaitOutcome::Succeeded(output) => Ok(json!({
-                        "job_id": job_id,
-                        "job_type": J::NAME,
-                        "contract_version": J::VERSION,
-                        "status": "succeeded",
-                        "output": output,
-                    })),
-                    JobWaitOutcome::Failed { state, error } => Ok(json!({
-                        "job_id": job_id,
-                        "job_type": J::NAME,
-                        "contract_version": J::VERSION,
-                        "status": Self::job_state_label(state),
-                        "error": error,
-                    })),
-                    JobWaitOutcome::Canceled { error } => Ok(json!({
-                        "job_id": job_id,
-                        "job_type": J::NAME,
-                        "contract_version": J::VERSION,
-                        "status": "canceled",
-                        "error": error,
-                    })),
-                    JobWaitOutcome::TimedOut { state } => Ok(json!({
-                        "job_id": job_id,
-                        "job_type": J::NAME,
-                        "contract_version": J::VERSION,
-                        "status": Self::job_state_label(state),
-                        "timed_out": true,
-                    })),
-                    JobWaitOutcome::Missing => Ok(json!({
-                        "job_id": job_id,
-                        "job_type": J::NAME,
-                        "contract_version": J::VERSION,
-                        "status": "missing",
-                    })),
-                }
+                    JobWaitOutcome::Succeeded(output) => JobCompletionReceipt {
+                        job_id,
+                        job_type: J::NAME.to_string(),
+                        contract_version: J::VERSION,
+                        status: JobReceiptStatus::Succeeded,
+                        output: Some(output),
+                        error: None,
+                        timed_out: None,
+                    },
+                    JobWaitOutcome::Failed { state, error } => JobCompletionReceipt {
+                        job_id,
+                        job_type: J::NAME.to_string(),
+                        contract_version: J::VERSION,
+                        status: JobReceiptStatus::from(state),
+                        output: None,
+                        error,
+                        timed_out: None,
+                    },
+                    JobWaitOutcome::Canceled { error } => JobCompletionReceipt {
+                        job_id,
+                        job_type: J::NAME.to_string(),
+                        contract_version: J::VERSION,
+                        status: JobReceiptStatus::Canceled,
+                        output: None,
+                        error,
+                        timed_out: None,
+                    },
+                    JobWaitOutcome::TimedOut { state } => JobCompletionReceipt {
+                        job_id,
+                        job_type: J::NAME.to_string(),
+                        contract_version: J::VERSION,
+                        status: JobReceiptStatus::from(state),
+                        output: None,
+                        error: None,
+                        timed_out: Some(true),
+                    },
+                    JobWaitOutcome::Missing => JobCompletionReceipt {
+                        job_id,
+                        job_type: J::NAME.to_string(),
+                        contract_version: J::VERSION,
+                        status: JobReceiptStatus::Missing,
+                        output: None,
+                        error: None,
+                        timed_out: None,
+                    },
+                };
+                encode_tool_output(&self.name, receipt)
             }
         }
     }

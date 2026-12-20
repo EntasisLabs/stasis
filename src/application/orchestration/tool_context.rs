@@ -61,10 +61,23 @@ impl ToolCancellation {
 }
 
 /// Execution context passed to [`crate::application::orchestration::tool_registry::StasisTool::invoke_with_context`].
+///
+/// Distinguishes three identity layers:
+/// - `execution_scope`: the parent execution or orchestration run (e.g. a durable job
+///   incarnation or one tool-loop run).
+/// - `invocation_id`: a specific logical tool invocation within that scope.
+/// - `attempt`: an individual attempt number to execute that logical invocation (omitted
+///   from idempotency keys so retries of the same logical invocation map to the same durable job).
 #[derive(Clone, Debug, Default)]
 pub struct ToolContext {
-    /// Explicit identity for this tool invocation.
+    /// Explicit logical identity for this tool invocation within `execution_scope`.
     pub invocation_id: String,
+    /// Optional execution scope (parent job incarnation or orchestration run) that
+    /// isolates invocations across independent executions or processes.
+    pub execution_scope: Option<String>,
+    /// Optional 1-based attempt number for this invocation (informational; excluded
+    /// from logical idempotency key derivation).
+    pub attempt: Option<u32>,
     /// Optional durable parent job ID when invoked inside a Stasis job.
     pub job_id: Option<JobId>,
     /// Optional correlation ID tying related operations together.
@@ -83,6 +96,8 @@ impl ToolContext {
     pub fn new(invocation_id: impl Into<String>) -> Self {
         Self {
             invocation_id: invocation_id.into(),
+            execution_scope: None,
+            attempt: None,
             job_id: None,
             correlation_id: None,
             causation_id: None,
@@ -93,11 +108,13 @@ impl ToolContext {
     }
 
     /// Derives a tool invocation context from an active durable [`JobContext`],
-    /// propagating job identity, correlation, causation, trace ID, deadline, and
-    /// cooperative cancellation.
+    /// propagating job identity, per-incarnation execution scope, attempt number,
+    /// correlation, causation, trace ID, deadline, and cooperative cancellation.
     pub fn from_job_context(invocation_id: impl Into<String>, ctx: &JobContext) -> Self {
         Self {
             invocation_id: invocation_id.into(),
+            execution_scope: Some(ctx.execution_scope()),
+            attempt: Some(ctx.attempt),
             job_id: Some(ctx.job_id.clone()),
             correlation_id: Some(ctx.correlation_id.clone()),
             causation_id: ctx.causation_id.clone(),
@@ -105,6 +122,16 @@ impl ToolContext {
             deadline: ctx.deadline,
             cancellation: Some(ctx.cancellation.clone()),
         }
+    }
+
+    pub fn with_execution_scope(mut self, execution_scope: impl Into<String>) -> Self {
+        self.execution_scope = Some(execution_scope.into());
+        self
+    }
+
+    pub fn with_attempt(mut self, attempt: u32) -> Self {
+        self.attempt = Some(attempt);
+        self
     }
 
     pub fn with_job_id(mut self, job_id: impl Into<JobId>) -> Self {
@@ -135,6 +162,48 @@ impl ToolContext {
     pub fn with_cancellation(mut self, cancellation: watch::Receiver<bool>) -> Self {
         self.cancellation = Some(cancellation);
         self
+    }
+
+    /// Derives an unambiguous, fixed-length idempotency key for a tool invocation
+    /// using length-prefixed SHA-256 framing over `(tool_name, scope, invocation_id)`.
+    ///
+    /// - Returns `None` when `invocation_id` is empty (unkeyed direct invocation; each
+    ///   call submits a fresh durable job).
+    /// - Excludes `attempt`, `trace_id`, `correlation_id`, `causation_id`, and `deadline`
+    ///   so retries of the same logical invocation resolve to the same durable job.
+    /// - Isolates identical `invocation_id` values across distinct `execution_scope`
+    ///   (or `job_id`) values.
+    pub fn idempotency_key_for_tool(&self, tool_name: &str) -> Option<String> {
+        use sha2::{Digest, Sha256};
+
+        if self.invocation_id.is_empty() {
+            return None;
+        }
+        let (scope_kind, scope_value) = if let Some(scope) = self
+            .execution_scope
+            .as_deref()
+            .filter(|scope| !scope.is_empty())
+        {
+            ("scope", scope)
+        } else if let Some(job_id) = self.job_id.as_deref().filter(|id| !id.is_empty()) {
+            ("job", job_id)
+        } else {
+            ("direct", "")
+        };
+
+        let mut hasher = Sha256::new();
+        for field in [
+            "stasis.tool.invocation.v1",
+            tool_name,
+            scope_kind,
+            scope_value,
+            &self.invocation_id,
+        ] {
+            let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
+            hasher.update(len.to_be_bytes());
+            hasher.update(field.as_bytes());
+        }
+        Some(format!("tool-inv-v1-{}", hex::encode(hasher.finalize())))
     }
 
     /// Returns the underlying cancellation receiver if one is attached.

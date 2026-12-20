@@ -76,12 +76,72 @@ let _id = runtime
 # }).unwrap();
 ```
 
+## Composable registration and metadata enrichment
+
+Producer-side schema registration (`register_job_with_schema::<T>()`) and
+consumer registration (`register_consumer::<T, _>(consumer)`) compose cleanly in
+either order via `JobContract::reconcile`:
+
+```rust
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, StasisJob)]
+#[stasis_job(name = "docs.enrich", version = 1, output = String)]
+struct EnrichDemo {
+    value: String,
+}
+
+struct EnrichConsumer;
+
+#[async_trait]
+impl JobConsumer<EnrichDemo> for EnrichConsumer {
+    async fn consume(&self, job: EnrichDemo, _ctx: JobContext) -> JobResult<String> {
+        Ok(job.value)
+    }
+}
+
+# tokio::runtime::Runtime::new().unwrap().block_on(async {
+let runtime = StasisRuntime::in_memory().await?;
+runtime.register_job_with_schema::<EnrichDemo>()?;
+runtime.register_consumer(EnrichConsumer)?;
+
+let contract = runtime.jobs().describe("docs.enrich", 1)?.unwrap();
+assert!(contract.input_schema.is_some());
+assert!(runtime.jobs().has_local_consumer("docs.enrich", 1)?);
+# stasis::domain::errors::Result::Ok(())
+# }).unwrap();
+```
+
+Optional descriptive metadata (`input_schema`, `output_schema`, `description`)
+follows deterministic enrichment rules while execution semantics (`queue`,
+`priority`, `retry`, `timeout`, `placement`) are validated strictly:
+
+| Existing optional metadata | Incoming optional metadata | Behavior |
+| --- | --- | --- |
+| Absent (`None`) | Absent (`None`) | Accept |
+| Absent (`None`) | Present (`Some(A)`) | Enrich with `A` |
+| Present (`Some(A)`) | Absent (`None`) | Preserve `A` |
+| Present (`Some(A)`) | Equal (`Some(A)`) | Accept |
+| Present (`Some(A)`) | Different (`Some(B)`) | Reject with `StasisError::ContractConflict` |
+
+When schema generation is enabled (`schema = true` on `#[derive(StasisJob)]` or
+`register_job_with_schema::<T>()`), Stasis serializes the complete JSON Schema
+root document—preserving root-level `definitions` / `$defs` so nested struct,
+enum, and shared `$ref` targets remain resolvable.
+
 ## Versioned registration and dispatch rules
 
-- Equivalent repeated registration of `(name, version)` is idempotent.
-- Registering an incompatible contract under the same `(name, version)` fails
-  with `StasisError::ContractConflict`.
+- Equivalent repeated contract registration of `(name, version)` is idempotent.
+- Registering an incompatible contract (differing execution semantics or
+  conflicting optional metadata) under the same `(name, version)` fails
+  atomically with `StasisError::ContractConflict` without mutating existing
+  contract or consumer registrations.
+- Duplicate local consumer registration for the same `(name, version)` fails
+  explicitly unless `replace_consumer::<T, _>(...)` is used.
 - Multiple versions of the same job name (for example, v1 and v2) are stored
   and dispatched independently.
 - A payload encoded with version 2 is never silently routed to a version 1
   consumer.
+

@@ -191,7 +191,11 @@ impl JobHandler for ToolLoopJobHandler {
             },
         };
 
-        let response = match self.pipeline.execute(request).await {
+        let scope =
+            crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope::from_job(
+                job,
+            );
+        let response = match self.pipeline.execute_scoped(request, scope).await {
             Ok(response) => response,
             Err(err) => {
                 let error_text = err.to_string();

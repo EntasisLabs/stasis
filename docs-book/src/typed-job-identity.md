@@ -129,7 +129,7 @@ runtime.process_once("default", "w1").await?;
 let outcome = handle.wait_timeout(Duration::from_secs(1)).await?;
 assert_eq!(outcome, JobWaitOutcome::Succeeded("pong:hello".into()));
 
-// Reconstructing a handle validates contract name and version before decoding results.
+// Reconstructing a handle validates contract name, version, envelope, and binds the native incarnation.
 let attached = runtime.attach_job::<Ping>(handle.id()).await?;
 assert_eq!(
     attached.result().await?,
@@ -139,6 +139,56 @@ assert_eq!(
 # }).unwrap();
 ```
 
+### Contract validation and version compatibility
+
+Every typed observation and mutation method on `JobHandle<J>` (`job()`,
+`status()`, `attempts()`, `result()`, `wait_timeout()`, and `cancel()`)
+validates the stored job against `J` before returning data or mutating state:
+
+- **Contract name:** The stored `job_type` must equal `J::NAME`; mismatches
+  fail with `StasisError::ContractMismatch`.
+- **Typed envelope version:** Versioned envelopes must carry `J::VERSION`;
+  version mismatches fail with `StasisError::ContractMismatch`.
+- **Malformed envelopes:** Payloads that declare the typed envelope structure
+  with a missing, non-integer, or invalid `version` (or missing `payload`) fail
+  explicitly with `StasisError::ContractMismatch` rather than silently bypassing
+  version checks.
+- **Legacy compatibility:** Unversioned raw JSON payloads written prior to
+  versioned envelopes are accepted **only** when `J::VERSION == 1` and the raw
+  JSON deserializes cleanly as `J`. For `J::VERSION != 1` or incompatible JSON,
+  validation fails with `StasisError::ContractMismatch`.
+
+### Native job incarnation safety
+
+Each durable job admission carries a monotonically assigned native
+`incarnation`. Handles returned by `.submit().await?` and
+`runtime.attach_job::<J>(id).await?` bind to that incarnation (`handle.incarnation()`):
+
+- If a terminal job is deleted and a replacement job is later created under the
+  same caller-assigned `job_id`, the replacement receives a new incarnation.
+- Any subsequent call on the stale handle (`job()`, `status()`, `attempts()`,
+  `result()`, `wait_timeout()`, or `cancel()`) rejects the replacement with
+  `StasisError::ContractMismatch`.
+- `handle.cancel().await?` uses atomic backend incarnation fencing
+  (`JobStore::cancel_execution_fenced`) across InMemory, SQLite, and
+  SurrealDB so a concurrent delete-and-recreate cannot be mutated by a stale
+  handle.
+
+Use `runtime.attach_job::<J>(id).await?` whenever you want immediate existence,
+contract, and incarnation binding. Unbound handles created via
+`runtime.job_handle::<J>(id)` still enforce full contract name, envelope, and
+version validation on every operation, but do not carry an incarnation fence
+unless bound.
+
+### Typed handles vs. untyped runtime operations
+
+- **`JobHandle<J>`** is for contract-aware application code: every read and
+  cancellation enforces contract identity and bound incarnation.
+- **Untyped `RuntimeSdk` methods** (`get_job`, `cancel`, `list_attempts`,
+  `delete`) operate on raw job IDs and remain available for generic operational
+  tooling, inspection, and recovery.
+
 Dropping a `JobHandle<J>` or hitting a timeout in `wait_timeout` never cancels
 the durable job. Call `handle.cancel().await?` explicitly to request
 cancellation.
+

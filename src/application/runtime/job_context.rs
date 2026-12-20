@@ -202,9 +202,22 @@ impl JobContext {
         &self.job.trace_id
     }
 
+    /// Returns the monotonic incarnation identifier of the durable job.
+    pub fn incarnation(&self) -> u64 {
+        self.job.incarnation
+    }
+
+    /// Returns a stable execution scope identifier for this durable job incarnation.
+    ///
+    /// Retries of the same job incarnation share the same execution scope, while a
+    /// deleted-and-recreated job sharing the same `job_id` receives a new scope.
+    pub fn execution_scope(&self) -> String {
+        format!("job:{}:inc:{}", self.job_id, self.job.incarnation)
+    }
+
     /// Creates a [`ToolContext`](crate::application::orchestration::tool_context::ToolContext)
-    /// propagating this job's identity, correlation, causation, trace ID, deadline, and
-    /// cooperative cancellation channel.
+    /// propagating this job's identity, execution scope, attempt number, correlation,
+    /// causation, trace ID, deadline, and cooperative cancellation channel.
     pub fn tool_context(
         &self,
         invocation_id: impl Into<String>,

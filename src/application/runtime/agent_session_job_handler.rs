@@ -234,7 +234,11 @@ impl JobHandler for AgentSessionJobHandler {
             },
         };
 
-        let response = match coordinator.run_session(run_request).await {
+        let scope =
+            crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope::from_job(
+                job,
+            );
+        let response = match coordinator.run_session_scoped(run_request, scope).await {
             Ok(response) => response,
             Err(err) => {
                 let error_text = err.to_string();

@@ -167,7 +167,9 @@ pub mod runtime_prelude {
     pub use crate::domain::runtime::inbound_trigger::{
         InboundAccept, InboundDisposition, InboundProtocol,
     };
-    pub use crate::domain::runtime::job::{BackoffPolicy, JobId, JobState, NewJob, validate_job_id};
+    pub use crate::domain::runtime::job::{
+        BackoffPolicy, JobId, JobState, JobSubmission, NewJob, validate_job_id,
+    };
     pub use crate::domain::runtime::job_continuation::ContinuationTrigger;
     pub use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
     pub use crate::domain::runtime::provenance::{
@@ -321,9 +323,12 @@ pub mod tool_prelude {
         ToolRegistryBuilder, ToolSet,
     };
     pub use crate::application::orchestration::tools::{
-        DynamicTool, FunctionTool, IntoToolError, StatefulTool,
+        DynamicTool, FunctionTool, IntoToolError, StatefulTool, json_schema_for,
     };
-    pub use crate::sdk::job_tool::{JobExecutionMode, JobTool, JobToolAdmissionPolicy};
+    pub use crate::sdk::job_tool::{
+        JobCompletionReceipt, JobExecutionMode, JobReceiptStatus, JobSubmissionReceipt, JobTool,
+        JobToolAdmissionPolicy,
+    };
     pub use stasis_macros::stasis_tool;
 }
 
