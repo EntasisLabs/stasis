@@ -1,0 +1,18 @@
+# Temporary owner-approved advisory ignores matching deny.toml.
+# Each entry has no semver-compatible patched upstream release yet.
+[advisories]
+ignore = [
+    # rsa 0.9.10 via surrealdb-core/surrealdb-expr 4.1.0 -> jsonwebtoken 11.1.0
+    # (still unchanged in surrealdb 4.1.2). Patched in rsa >=0.10 (jsonwebtoken 12).
+    "RUSTSEC-2023-0071",
+    # crypto-bigint 0.5.5 via surrealdb 4.1.0 -> jsonwebtoken 11.1.0 -> p256/p384 -> elliptic-curve 0.13.
+    # Patched in crypto-bigint >=0.7.6 (jsonwebtoken 12).
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.1.3 via surrealdb 4.1.0 -> jsonwebtoken 11.1.0 -> ed25519-dalek 2.2
+    # (AVX-512 backend only). Patched in curve25519-dalek >=5.1 (jsonwebtoken 12).
+    "RUSTSEC-2026-0620",
+    # chrono 0.4 unmaintained (public API + surrealdb/locus/polars); track jiff migration separately.
+    "RUSTSEC-2026-0543",
+    # chrono-tz 0.10 unmaintained (cron timezone scheduling + polars); track jiff migration separately.
+    "RUSTSEC-2026-0555",
+]
