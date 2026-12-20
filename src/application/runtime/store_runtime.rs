@@ -656,21 +656,25 @@ where
                 &job.payload_ref,
             );
         {
-            let versioned = self
-                .versioned_handlers
-                .read()
-                .map_err(|_| {
-                    StasisError::PortFailure("versioned handlers lock poisoned".to_string())
-                })?;
-            if let Some(version) = envelope_version
-                && let Some(handler) = versioned.get(&(job.job_type.clone(), version))
+            let versioned = self.versioned_handlers.read().map_err(|_| {
+                StasisError::PortFailure("versioned handlers lock poisoned".to_string())
+            })?;
+            if let Some(version) = envelope_version {
+                if let Some(handler) = versioned.get(&(job.job_type.clone(), version)) {
+                    return Ok(Some(handler.clone()));
+                }
+                // Never silently route a versioned payload to an incompatible consumer version.
+                if versioned.keys().any(|(name, _)| name == &job.job_type) {
+                    return Ok(None);
+                }
+            } else if let Some((_, handler)) = versioned
+                .iter()
+                .filter(|((name, _), _)| name == &job.job_type)
+                .min_by_key(|((_, version), _)| *version)
             {
+                // Payload is not a valid versioned typed envelope; let TypedJobHandler
+                // reject it deterministically as a fatal malformed typed payload.
                 return Ok(Some(handler.clone()));
-            }
-            // If versioned consumers exist for this job_type, never silently route an
-            // unmatching or unversioned payload to an incompatible version.
-            if versioned.keys().any(|(name, _)| name == &job.job_type) {
-                return Ok(None);
             }
         }
         let handlers = self

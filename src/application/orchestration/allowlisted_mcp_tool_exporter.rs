@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::application::orchestration::mcp_recursion::scope_remaining_depth;
@@ -36,7 +35,8 @@ impl AllowlistedLocalMcpExporter {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl McpToolExporter for AllowlistedLocalMcpExporter {
     async fn exported_tools(&self) -> Result<Vec<McpToolDescriptor>> {
         if self.allowlist.is_empty() {
@@ -84,6 +84,7 @@ impl McpToolExporter for AllowlistedLocalMcpExporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
     use crate::application::orchestration::mcp_bridged_tool_registry::McpBridgedToolRegistry;
     use crate::application::orchestration::tool_registry::{InMemoryToolRegistry, StasisTool};
     use crate::ports::outbound::agent::mcp_tool_provider::McpToolProvider;

@@ -82,7 +82,7 @@ pub struct ToolMetadata {
 /// statically defined and dynamically constructed tools work without leaking strings.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-pub trait StasisTool: Send + Sync {
+pub trait StasisTool: crate::ports::outbound::runtime::store_bounds::StoreBound {
     fn name(&self) -> &str;
     fn description(&self) -> Option<&str> {
         None
@@ -113,7 +113,7 @@ pub trait StasisTool: Send + Sync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-pub trait ToolRegistry: Send + Sync {
+pub trait ToolRegistry: crate::ports::outbound::runtime::store_bounds::StoreBound {
     async fn list_tools(&self) -> Result<Vec<Tool>>;
     async fn invoke_tool(&self, tool_name: &str, input: Value) -> Result<Value>;
     async fn invoke_tool_with_context(
