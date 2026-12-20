@@ -486,3 +486,33 @@ fn seed_executor_v1(exec: &RusqliteExecutor) {
 fn ledger_payload() -> String {
     r#"{"state":{"jobs":{"kept":{"id":"kept","queue":"default","job_type":"work","payload_ref":"{}","state":"Leased","priority":0,"attempts":0,"max_attempts":3,"backoff_policy":{"base_delay_seconds":1,"max_delay_seconds":10},"idempotency_key":"kept","correlation_id":"c","causation_id":"c","trace_id":"t","input_provenance":null,"output_provenance":null,"placement":{},"execution_epoch":2,"incarnation":3,"terminal_cycle":1,"wakeup_pending":false,"version":4,"lease_owner":"worker","lease_expires_at":"2099-01-01T00:00:00Z","heartbeat_at":"2024-01-01T00:00:00Z","scheduled_at":"2024-01-01T00:00:00Z","started_at":"2024-01-01T00:00:00Z","finished_at":null,"last_error":null,"progress_json":null},"job-12":{"id":"job-12","queue":"other","job_type":"work","payload_ref":"{}","state":"Succeeded","priority":0,"attempts":1,"max_attempts":3,"backoff_policy":{"base_delay_seconds":1,"max_delay_seconds":10},"idempotency_key":"job-12","correlation_id":"c","causation_id":"c","trace_id":"t","input_provenance":null,"output_provenance":null,"placement":{},"execution_epoch":1,"incarnation":1,"terminal_cycle":1,"wakeup_pending":false,"version":2,"lease_owner":null,"lease_expires_at":null,"heartbeat_at":null,"scheduled_at":"2024-01-01T00:00:00Z","started_at":"2024-01-01T00:00:00Z","finished_at":"2024-01-01T00:00:01Z","last_error":null,"progress_json":null}},"continuations":{},"staged":[],"waits":{},"signals":{},"epochs":{"kept":2,"job-12":1},"attempts":{},"events":{},"receipts":[],"cleanup":[],"cancellations":{}},"recurring":{},"sequence":40}"#.to_string()
 }
+
+#[tokio::test]
+async fn v6_upgrades_to_v7_and_backfills_idempotency_keys() {
+    let path = temp_db("upgrade-v6-to-v7");
+    {
+        let conn = Connection::open(&path).unwrap();
+        apply_until(&conn, 6);
+        let payload = r#"{"id":"legacy-v6-job","queue":"default","job_type":"work","payload_ref":"{\"version\":1,\"payload\":{}}","state":"Enqueued","priority":100,"attempts":0,"max_attempts":3,"backoff_policy":{"base_delay_seconds":5,"max_delay_seconds":300},"idempotency_key":"legacy-idem-key","correlation_id":"legacy-v6-job","causation_id":"stasis-client","trace_id":"t","input_provenance":null,"output_provenance":null,"placement":{},"execution_epoch":0,"incarnation":1,"terminal_cycle":1,"wakeup_pending":false,"version":0,"lease_owner":null,"lease_expires_at":null,"heartbeat_at":null,"scheduled_at":"2024-01-01T00:00:00Z","started_at":null,"finished_at":null,"last_error":null,"progress_json":null}"#;
+        conn.execute(
+            "INSERT INTO runtime_job (job_id, queue, state, priority, scheduled_at, lease_expires_at, finished_at, execution_epoch, version, incarnation, terminal_cycle, payload) VALUES (?1,'default','Enqueued',100,?2,NULL,NULL,0,0,1,1,?3)",
+            rusqlite::params!["legacy-v6-job", WHEN, payload],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO runtime_epoch (job_id, generation) VALUES ('legacy-v6-job', 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let rt = SqliteRuntime::open_path(path.to_string_lossy().as_ref()).unwrap();
+    let found = rt
+        .job_store
+        .find_by_idempotency_key("legacy-idem-key")
+        .await
+        .unwrap()
+        .expect("backfilled idempotency key should be indexed and queryable");
+    assert_eq!(found.id, "legacy-v6-job");
+    let _ = std::fs::remove_file(&path);
+}

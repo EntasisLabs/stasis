@@ -215,11 +215,29 @@ impl RuntimeSdk {
         }
     }
 
-    /// Enqueues a typed job payload. Call `.queue(...)`, `.delay(...)`, `.retry(...)`, then `.send().await`.
+    /// Allocates a new job ID from the runtime's configured ID allocator without
+    /// inserting or scheduling a job.
+    ///
+    /// ID allocation and durable job admission are separate operations: allocation does
+    /// not reserve a job row, schedule execution, or imply successful submission.
+    /// Pass the returned ID to [`TypedEnqueueBuilder::job_id`] when submitting.
+    pub async fn allocate_job_id(&self) -> Result<String> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.allocate_job_id().await,
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.allocate_job_id().await,
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.allocate_job_id().await,
+        }
+    }
+
+    /// Enqueues a typed job payload. Call `.job_id(...)`, `.queue(...)`, `.delay(...)`,
+    /// `.retry(...)`, `.idempotency_key(...)`, `.correlation_id(...)`, `.causation_id(...)`,
+    /// `.trace_id(...)`, then `.send().await`.
     ///
     /// Queue, priority, retry, and placement start from [`StasisJob::declaration`].
-    /// [`TypedEnqueueBuilder::idempotency_key`] returns the original job id when the key
-    /// is already stored.
+    /// Equivalent retries for an existing job ID or idempotency key return the canonical
+    /// admitted ID; conflicting submissions return [`crate::domain::errors::StasisError::JobConflict`].
     pub fn enqueue_job<T: StasisJob>(&self, payload: T) -> TypedEnqueueBuilder<T> {
         match &self.runtime {
             RuntimeComposition::InMemory(rt) => rt.enqueue_job(payload),

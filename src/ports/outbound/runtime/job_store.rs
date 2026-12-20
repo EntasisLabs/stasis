@@ -327,15 +327,91 @@ pub trait JobStore: StoreBound {
         Ok(found)
     }
 
-    /// Inserts `job` when `idempotency_key` is new. A repeat returns the existing id
-    /// and does not change the stored row.
+    /// Inserts `job` when `idempotency_key` is new. An equivalent repeat returns the existing id
+    /// and does not change the stored row; a conflicting repeat returns [`StasisError::JobConflict`].
     async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> {
-        if let Some(existing) = self.find_by_idempotency_key(&job.idempotency_key).await? {
-            return Ok(existing.id);
+        self.submit_job(crate::domain::runtime::job::JobSubmission::new(
+            job, false, true,
+        ))
+        .await
+    }
+
+    /// Atomically admits a job submission enforcing both job ID and idempotency-key uniqueness
+    /// and logical submission equivalence.
+    ///
+    /// - When neither the job ID nor idempotency key exists, admits the job and returns its ID.
+    /// - When an existing job matches and is logically equivalent, returns the canonical admitted
+    ///   ID without modifying or resetting the existing job.
+    /// - When the job ID and idempotency key resolve to incompatible jobs, or the existing job
+    ///   conflicts with the incoming submission, returns [`StasisError::JobConflict`].
+    async fn submit_job(
+        &self,
+        submission: crate::domain::runtime::job::JobSubmission,
+    ) -> Result<String> {
+        use crate::domain::errors::StasisError;
+        use crate::domain::runtime::job::{check_submission_equivalence, validate_job_id};
+
+        validate_job_id(&submission.job.id)?;
+        let by_id = self.get(&submission.job.id).await?;
+        let by_key = if submission.explicit_idempotency_key {
+            self.find_by_idempotency_key(&submission.job.idempotency_key)
+                .await?
+        } else {
+            None
+        };
+
+        match (by_id, by_key) {
+            (Some(existing_id), Some(existing_key)) => {
+                if existing_id.id != existing_key.id {
+                    return Err(StasisError::JobConflict(format!(
+                        "job id '{}' and idempotency_key '{}' resolve to different jobs ('{}' vs '{}')",
+                        submission.job.id,
+                        submission.job.idempotency_key,
+                        existing_id.id,
+                        existing_key.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing_id,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing_id.id)
+            }
+            (Some(existing), None) => {
+                if !submission.explicit_id {
+                    return Err(StasisError::JobConflict(format!(
+                        "job already exists: '{}'",
+                        existing.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing.id)
+            }
+            (None, Some(existing)) => {
+                if submission.explicit_id && existing.id != submission.job.id {
+                    return Err(StasisError::JobConflict(format!(
+                        "idempotency_key '{}' already belongs to job '{}' (incoming explicit job_id '{}')",
+                        submission.job.idempotency_key, existing.id, submission.job.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing.id)
+            }
+            (None, None) => {
+                let id = submission.job.id.clone();
+                self.insert(submission.job).await?;
+                Ok(id)
+            }
         }
-        let id = job.id.clone();
-        self.insert(job).await?;
-        Ok(id)
     }
 
     /// Commits the inbound receipt and the job in one store transaction.

@@ -45,6 +45,10 @@ pub fn apply_schema(executor: &dyn SqlExecutor) -> Result<()> {
                 let mut io = ExecIo(executor);
                 runtime_import::import_legacy_sources(&mut io)?;
             }
+            if *version == 7 {
+                let mut io = ExecIo(executor);
+                super::row_engine::backfill_job_idempotency_keys(&mut io)?;
+            }
             executor.execute(
                 "INSERT INTO stasis_schema_migration (version, applied_at) VALUES (?1, ?2)",
                 &[

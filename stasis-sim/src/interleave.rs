@@ -700,4 +700,91 @@ mod tests {
         assert!(trace.iter().any(|line| line.contains("done pub-a")));
         assert!(trace.iter().any(|line| line.contains("done pub-b")));
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scheduler_interleaves_concurrent_typed_job_submissions_and_conflicts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde::{Deserialize, Serialize};
+        use stasis::domain::runtime::typed_contract::StasisJob;
+
+        #[derive(Clone, Serialize, Deserialize)]
+        struct SimReport {
+            account: String,
+        }
+
+        impl StasisJob for SimReport {
+            const NAME: &'static str = "sim.report";
+            const VERSION: u32 = 1;
+            type Output = ();
+        }
+
+        let clock = SimClock::new();
+        let runtime = Arc::new(InMemoryRuntime::with_dependencies(clock.clone(), ids()));
+        let exec = Exec::new(11, Mode::Switch, clock);
+        let _guard = task_seam::install(Arc::new(exec.clone()));
+
+        // Race two equivalent submissions under the same explicit job_id & idempotency_key.
+        let equiv_ok = Arc::new(AtomicUsize::new(0));
+        for name in ["equiv-a", "equiv-b"] {
+            let rt = runtime.clone();
+            let equiv_ok = equiv_ok.clone();
+            exec.spawn(name, async move {
+                task_seam::coop_yield().await;
+                let id = rt
+                    .enqueue_job(SimReport {
+                        account: "acct-1".into(),
+                    })
+                    .job_id("sim-job-equiv")
+                    .idempotency_key("sim-idem-equiv")
+                    .send()
+                    .await
+                    .expect("equivalent race should succeed");
+                assert_eq!(id, "sim-job-equiv");
+                equiv_ok.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+
+        // Race two conflicting submissions under the same explicit job_id.
+        let conflict_ok = Arc::new(AtomicUsize::new(0));
+        let conflict_err = Arc::new(AtomicUsize::new(0));
+        for (name, acct) in [("conf-a", "acct-A"), ("conf-b", "acct-B")] {
+            let rt = runtime.clone();
+            let conflict_ok = conflict_ok.clone();
+            let conflict_err = conflict_err.clone();
+            let acct = acct.to_string();
+            exec.spawn(name, async move {
+                task_seam::coop_yield().await;
+                match rt
+                    .enqueue_job(SimReport { account: acct })
+                    .job_id("sim-job-conflict")
+                    .send()
+                    .await
+                {
+                    Ok(id) => {
+                        assert_eq!(id, "sim-job-conflict");
+                        conflict_ok.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(err) => {
+                        assert!(err.is_conflict(), "expected JobConflict, got {err:?}");
+                        conflict_err.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+
+        exec.run_until_idle().unwrap();
+        assert_eq!(equiv_ok.load(Ordering::SeqCst), 2);
+        assert_eq!(conflict_ok.load(Ordering::SeqCst), 1);
+        assert_eq!(conflict_err.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            runtime
+                .job_store
+                .list_by_state(stasis::domain::runtime::job::JobState::Enqueued)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 }

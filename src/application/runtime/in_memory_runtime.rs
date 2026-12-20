@@ -365,6 +365,7 @@ fn issue_incarnation(state: &mut NativeState, job: &mut Job) -> Result<()> {
 
 impl InMemoryJobStore {
     fn insert_new(&self, mut job: Job) -> Result<()> {
+        crate::domain::runtime::job::validate_job_id(&job.id)?;
         if job.state != JobState::Enqueued || job.output_provenance.is_some() {
             return Err(StasisError::PortFailure(
                 "insert requires a new enqueued job without terminal output".into(),
@@ -378,7 +379,10 @@ impl InMemoryJobStore {
             .write()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
         if state.jobs.contains_key(&job.id) {
-            return Err(StasisError::PortFailure("job already exists".into()));
+            return Err(StasisError::JobConflict(format!(
+                "job already exists: '{}'",
+                job.id
+            )));
         }
         issue_incarnation(&mut state, &mut job)?;
         job.wakeup_pending = false;
@@ -391,6 +395,7 @@ impl InMemoryJobStore {
     /// Insert the fire, or return false when that idempotency key is already stored.
     /// A duplicate key is not an error: the cadence commit still proceeds.
     pub(crate) fn insert_absent_key(&self, mut job: Job) -> Result<bool> {
+        crate::domain::runtime::job::validate_job_id(&job.id)?;
         if job.state != JobState::Enqueued || job.output_provenance.is_some() {
             return Err(StasisError::PortFailure(
                 "insert requires a new enqueued job without terminal output".into(),
@@ -411,7 +416,10 @@ impl InMemoryJobStore {
             return Ok(false);
         }
         if state.jobs.contains_key(&job.id) {
-            return Err(StasisError::PortFailure("job already exists".into()));
+            return Err(StasisError::JobConflict(format!(
+                "job already exists: '{}'",
+                job.id
+            )));
         }
         issue_incarnation(&mut state, &mut job)?;
         job.wakeup_pending = false;
@@ -503,37 +511,101 @@ impl JobStore for InMemoryJobStore {
             .min_by(|left, right| left.id.cmp(&right.id))
             .cloned())
     }
-    async fn insert_if_new_idempotency_key(&self, mut job: Job) -> Result<String> {
-        if job.state != JobState::Enqueued || job.output_provenance.is_some() {
+    async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> {
+        self.submit_job(crate::domain::runtime::job::JobSubmission::new(
+            job, false, true,
+        ))
+        .await
+    }
+    async fn submit_job(
+        &self,
+        mut submission: crate::domain::runtime::job::JobSubmission,
+    ) -> Result<String> {
+        use crate::domain::runtime::job::{check_submission_equivalence, validate_job_id};
+
+        validate_job_id(&submission.job.id)?;
+        if submission.job.state != JobState::Enqueued || submission.job.output_provenance.is_some() {
             return Err(StasisError::PortFailure(
                 "insert requires a new enqueued job without terminal output".into(),
             ));
         }
-        job.lease_owner = None;
-        job.lease_expires_at = None;
-        job.heartbeat_at = None;
+        submission.job.lease_owner = None;
+        submission.job.lease_expires_at = None;
+        submission.job.heartbeat_at = None;
+
         let mut state = self
             .state
             .write()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
-        if let Some(existing) = state
-            .jobs
-            .values()
-            .filter(|stored| stored.idempotency_key == job.idempotency_key)
-            .min_by(|left, right| left.id.cmp(&right.id))
-        {
-            return Ok(existing.id.clone());
+
+        let by_id = state.jobs.get(&submission.job.id).cloned();
+        let by_key = if submission.explicit_idempotency_key {
+            state
+                .jobs
+                .values()
+                .filter(|stored| stored.idempotency_key == submission.job.idempotency_key)
+                .min_by(|left, right| left.id.cmp(&right.id))
+                .cloned()
+        } else {
+            None
+        };
+
+        match (by_id, by_key) {
+            (Some(existing_id), Some(existing_key)) => {
+                if existing_id.id != existing_key.id {
+                    return Err(StasisError::JobConflict(format!(
+                        "job id '{}' and idempotency_key '{}' resolve to different jobs ('{}' vs '{}')",
+                        submission.job.id,
+                        submission.job.idempotency_key,
+                        existing_id.id,
+                        existing_key.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing_id,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing_id.id)
+            }
+            (Some(existing), None) => {
+                if !submission.explicit_id {
+                    return Err(StasisError::JobConflict(format!(
+                        "job already exists: '{}'",
+                        existing.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing.id)
+            }
+            (None, Some(existing)) => {
+                if submission.explicit_id && existing.id != submission.job.id {
+                    return Err(StasisError::JobConflict(format!(
+                        "idempotency_key '{}' already belongs to job '{}' (incoming explicit job_id '{}')",
+                        submission.job.idempotency_key, existing.id, submission.job.id
+                    )));
+                }
+                check_submission_equivalence(
+                    &existing,
+                    &submission.job,
+                    submission.explicit_idempotency_key,
+                )?;
+                Ok(existing.id)
+            }
+            (None, None) => {
+                let id = submission.job.id.clone();
+                issue_incarnation(&mut state, &mut submission.job)?;
+                submission.job.wakeup_pending = false;
+                submission.job.execution_epoch = 0;
+                submission.job.version = 0;
+                state.jobs.insert(id.clone(), submission.job);
+                Ok(id)
+            }
         }
-        if state.jobs.contains_key(&job.id) {
-            return Err(StasisError::PortFailure("job already exists".into()));
-        }
-        let id = job.id.clone();
-        issue_incarnation(&mut state, &mut job)?;
-        job.wakeup_pending = false;
-        job.execution_epoch = 0;
-        job.version = 0;
-        state.jobs.insert(id.clone(), job);
-        Ok(id)
     }
     async fn admit_inbound(
         &self,

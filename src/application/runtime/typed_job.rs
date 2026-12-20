@@ -198,11 +198,14 @@ enum Schedule {
 
 pub struct TypedEnqueueBuilder<T> {
     payload: T,
+    job_id: Option<String>,
     queue: String,
     priority: i32,
     retry: RetryPolicy,
     idempotency_key: Option<String>,
     correlation_id: Option<String>,
+    causation_id: Option<String>,
+    trace_id: Option<String>,
     input_provenance: Option<crate::domain::runtime::provenance::ProvenanceRef>,
     placement: crate::domain::runtime::placement::PlacementConstraints,
     schedule: Schedule,
@@ -223,11 +226,14 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         let declared = T::declaration();
         Self {
             payload,
+            job_id: None,
             queue: declared.queue,
             priority: declared.priority,
             retry: declared.retry,
             idempotency_key: None,
             correlation_id: None,
+            causation_id: None,
+            trace_id: None,
             input_provenance: None,
             placement: declared.placement,
             schedule: Schedule::Immediate,
@@ -236,6 +242,17 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             trace_ids,
             job_store,
         }
+    }
+
+    /// Assigns an explicit durable job ID rather than allocating one during submission.
+    ///
+    /// The ID is validated against Stasis identity rules and preserved through admission,
+    /// storage, execution, attempts, and receipts. Retrying an equivalent submission with
+    /// the same job ID returns the canonical admitted identity; submitting a conflicting
+    /// payload or configuration under an existing job ID fails with [`StasisError::JobConflict`].
+    pub fn job_id(mut self, job_id: impl Into<String>) -> Self {
+        self.job_id = Some(job_id.into());
+        self
     }
 
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
@@ -260,6 +277,18 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
 
     pub fn correlation_id(mut self, correlation_id: impl Into<String>) -> Self {
         self.correlation_id = Some(correlation_id.into());
+        self
+    }
+
+    /// Identifies the upstream operation or parent job responsible for creating this job.
+    pub fn causation_id(mut self, causation_id: impl Into<String>) -> Self {
+        self.causation_id = Some(causation_id.into());
+        self
+    }
+
+    /// Attaches a distributed trace identifier instead of generating a new one.
+    pub fn trace_id(mut self, trace_id: impl Into<String>) -> Self {
+        self.trace_id = Some(trace_id.into());
         self
     }
 
@@ -302,7 +331,13 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
 
     pub async fn send(self) -> Result<String> {
         let payload_ref = encode_typed_payload(&self.payload)?;
-        let id = self.id_generator.allocate("job").await?;
+        let (id, explicit_id) = match self.job_id {
+            Some(id) => {
+                crate::domain::runtime::job::validate_job_id(&id)?;
+                (id, true)
+            }
+            None => (self.id_generator.allocate("job").await?, false),
+        };
         let now = self.clock.now();
         let scheduled_at = match self.schedule {
             Schedule::Immediate => now,
@@ -317,6 +352,10 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         let explicit_key = self.idempotency_key.is_some();
         let idempotency_key = self.idempotency_key.unwrap_or_else(|| format!("idem-{id}"));
         let correlation_id = self.correlation_id.unwrap_or_else(|| id.clone());
+        let causation_id = self
+            .causation_id
+            .unwrap_or_else(|| "stasis-client".to_string());
+        let trace_id = self.trace_id.unwrap_or_else(|| self.trace_ids.next(now));
         let job = NewJob {
             id: id.clone(),
             queue: self.queue,
@@ -326,19 +365,16 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             max_attempts: self.retry.max_attempts,
             idempotency_key,
             correlation_id,
-            causation_id: "stasis-client".into(),
-            trace_id: self.trace_ids.next(now),
+            causation_id,
+            trace_id,
             input_provenance: self.input_provenance,
             placement: self.placement,
             scheduled_at,
             backoff_policy: self.retry.backoff,
         }
         .into_job();
-        if explicit_key {
-            self.job_store.insert_if_new_idempotency_key(job).await
-        } else {
-            self.job_store.insert(job).await?;
-            Ok(id)
-        }
+        let submission =
+            crate::domain::runtime::job::JobSubmission::new(job, explicit_id, explicit_key);
+        self.job_store.submit_job(submission).await
     }
 }

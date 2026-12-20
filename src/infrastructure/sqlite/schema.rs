@@ -21,6 +21,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (4, MIGRATION_V4),
     (5, MIGRATION_V5),
     (6, MIGRATION_V6),
+    (7, MIGRATION_V7),
 ];
 
 /// One row payload, not the whole runtime. Durable Object SQLite rejects larger rows.
@@ -620,4 +621,12 @@ CREATE TABLE runtime_step_scope (
     job_id TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
+"#;
+
+/// Indexed `idempotency_key` column on `runtime_job` so atomic submission and
+/// idempotency lookup use an index instead of scanning JSON payloads.
+/// Existing rows are backfilled in the same migration transaction.
+pub const MIGRATION_V7: &str = r#"
+ALTER TABLE runtime_job ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_runtime_job_idempotency ON runtime_job (idempotency_key);
 "#;

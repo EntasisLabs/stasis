@@ -162,7 +162,7 @@ pub mod runtime_prelude {
     pub use crate::domain::runtime::inbound_trigger::{
         InboundAccept, InboundDisposition, InboundProtocol,
     };
-    pub use crate::domain::runtime::job::{BackoffPolicy, JobState, NewJob};
+    pub use crate::domain::runtime::job::{BackoffPolicy, JobId, JobState, NewJob, validate_job_id};
     pub use crate::domain::runtime::job_continuation::ContinuationTrigger;
     pub use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
     pub use crate::domain::runtime::provenance::{

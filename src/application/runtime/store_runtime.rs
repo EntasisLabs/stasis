@@ -472,6 +472,14 @@ where
         .await
     }
 
+    /// Allocates a new durable job ID from the runtime's configured ID generator.
+    ///
+    /// ID allocation is separate from durable job admission: it does not insert a job,
+    /// reserve a slot, schedule execution, or create a worker assignment.
+    pub async fn allocate_job_id(&self) -> Result<String> {
+        self.id_generator.allocate("job").await
+    }
+
     pub fn enqueue_job<T: StasisJob>(&self, payload: T) -> TypedEnqueueBuilder<T> {
         TypedEnqueueBuilder::new(
             payload,
