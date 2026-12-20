@@ -1,0 +1,144 @@
+# Typed Job Identity and Handles
+
+Stasis lets applications establish durable job identities before submission,
+attach full correlation and provenance metadata, retry submissions safely, and
+interact with submitted jobs through typed handles.
+
+## Preallocating and assigning job IDs
+
+Call `runtime.allocate_job_id().await?` when your application needs a durable
+job ID before submitting the job (for example, to persist application-level
+links, audit entries, or relationships first):
+
+```rust
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize, StasisJob)]
+#[stasis_job(name = "docs.generate_report", version = 1, output = String)]
+struct GenerateReport {
+    account_id: String,
+}
+
+# tokio::runtime::Runtime::new().unwrap().block_on(async {
+let runtime = StasisRuntime::in_memory().await?;
+
+// Allocation does not insert a job, reserve a slot, or schedule execution.
+let job_id = runtime.allocate_job_id().await?;
+assert!(runtime.get_job(&job_id).await?.is_none());
+
+let submitted = runtime
+    .enqueue_job(GenerateReport {
+        account_id: "acct-123".into(),
+    })
+    .job_id(job_id.clone())
+    .idempotency_key("report-acct-123")
+    .correlation_id("workflow-42")
+    .causation_id("parent-job-1")
+    .trace_id("0123456789abcdef0123456789abcdef")
+    .send()
+    .await?;
+
+assert_eq!(submitted, job_id);
+# stasis::domain::errors::Result::Ok(())
+# }).unwrap();
+```
+
+> **Allocation vs. admission:** `allocate_job_id()` only reads the runtime's
+> configured ID allocator. It does not insert an incomplete job, reserve a
+> queue slot, or imply that submission succeeded.
+
+You may also supply any custom caller-assigned ID matching Stasis identity rules
+(non-empty, at most 256 bytes, no whitespace or control characters, and no
+reserved internal composite delimiters such as `:execution:` or
+`:incarnation:`). Invalid IDs fail with `StasisError::InvalidJobId`.
+
+Stasis never derives job type or execution authority from a job ID.
+
+## Identity and provenance fields
+
+| Field | Purpose |
+| --- | --- |
+| `job_id` | Identifies a specific durable job |
+| `job_type` (`StasisJob::NAME`) | Identifies the executable contract |
+| `version` (`StasisJob::VERSION`) | Contract version embedded in the typed envelope |
+| `idempotency_key` | Identifies a logical submission across retries |
+| `correlation_id` | Groups related operations across services |
+| `causation_id` | Identifies the operation or parent job that triggered this job |
+| `trace_id` | Distributed tracing identifier |
+
+## Idempotency and conflict semantics
+
+Every backend enforces job ID and idempotency-key uniqueness atomically in the
+storage layer:
+
+| Scenario | Behavior |
+| --- | --- |
+| No explicit ID | Allocates an ID and admits the job |
+| New explicit ID | Validates and admits using the supplied ID |
+| Existing ID, equivalent submission | Returns the canonical admitted ID without modifying or resetting the job |
+| Existing ID, conflicting submission | Returns `StasisError::JobConflict` |
+| Existing idempotency key, equivalent submission | Returns the canonical admitted ID (including when a retry auto-allocated a fresh ID before resolution) |
+| Existing idempotency key, conflicting submission | Returns `StasisError::JobConflict` |
+| Explicit ID and idempotency key resolve to different jobs | Returns `StasisError::JobConflict` |
+
+Submission equivalence compares contract identity (`job_type` and typed
+`payload_ref` containing the contract version and payload), execution
+configuration (`queue`, `priority`, `max_attempts`, `backoff_policy`,
+`placement`), `input_provenance`, and explicit `idempotency_key`. Incidental
+per-attempt metadata (`trace_id`, defaulted `correlation_id`, `causation_id`,
+and runtime lifecycle state) does not trigger false conflicts on retry.
+
+Idempotent submission guarantees at most one durable job row per logical
+submission. Worker execution remains at-least-once across lease expiry and
+process crashes; use durable steps (`ctx.step`) or idempotent handlers for
+external side effects.
+
+## Typed job handles
+
+Use `.submit().await?` instead of `.send().await?` to receive a
+backend-independent `JobHandle<J>`:
+
+```rust
+use std::time::Duration;
+use serde::{Deserialize, Serialize};
+use stasis::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize, StasisJob)]
+#[stasis_job(name = "docs.ping", version = 1, output = String)]
+struct Ping(String);
+
+struct PingConsumer;
+
+#[async_trait]
+impl JobConsumer<Ping> for PingConsumer {
+    async fn consume(&self, job: Ping, _ctx: JobContext) -> JobResult<String> {
+        Ok(format!("pong:{}", job.0))
+    }
+}
+
+# tokio::runtime::Runtime::new().unwrap().block_on(async {
+let runtime = StasisRuntime::in_memory().await?;
+runtime.register_consumer(PingConsumer)?;
+
+let handle = runtime.enqueue_job(Ping("hello".into())).submit().await?;
+assert_eq!(handle.status().await?, Some(JobState::Enqueued));
+
+runtime.process_once("default", "w1").await?;
+
+let outcome = handle.wait_timeout(Duration::from_secs(1)).await?;
+assert_eq!(outcome, JobWaitOutcome::Succeeded("pong:hello".into()));
+
+// Reconstructing a handle validates contract name and version before decoding results.
+let attached = runtime.attach_job::<Ping>(handle.id()).await?;
+assert_eq!(
+    attached.result().await?,
+    JobOutcome::Succeeded("pong:hello".into())
+);
+# stasis::domain::errors::Result::Ok(())
+# }).unwrap();
+```
+
+Dropping a `JobHandle<J>` or hitting a timeout in `wait_timeout` never cancels
+the durable job. Call `handle.cancel().await?` explicitly to request
+cancellation.

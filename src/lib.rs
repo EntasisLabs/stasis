@@ -73,6 +73,9 @@ mod book_guides {
 
     guide!(getting_started, "../docs-book/src/getting-started.md");
     guide!(defining_jobs, "../docs-book/src/defining-jobs.md");
+    guide!(typed_job_identity, "../docs-book/src/typed-job-identity.md");
+    guide!(job_contracts, "../docs-book/src/job-contracts.md");
+    guide!(composable_tools, "../docs-book/src/composable-tools.md");
     guide!(scheduling, "../docs-book/src/scheduling.md");
     guide!(continuations, "../docs-book/src/continuations.md");
     guide!(waits_and_signals, "../docs-book/src/waits-and-signals.md");
