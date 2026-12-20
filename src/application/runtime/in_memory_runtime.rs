@@ -650,7 +650,10 @@ impl JobStore for InMemoryJobStore {
             });
         }
         if state.jobs.contains_key(&job.id) {
-            return Err(StasisError::PortFailure("job already exists".into()));
+            return Err(StasisError::JobConflict(format!(
+                "job already exists: '{}'",
+                job.id
+            )));
         }
         let id = job.id.clone();
         issue_incarnation(&mut state, &mut job)?;
