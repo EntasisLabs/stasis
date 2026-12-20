@@ -725,3 +725,119 @@ async fn concurrent_delete_recreate_and_stale_cancel_never_mutates_replacement()
         }
     }
 }
+
+#[tokio::test]
+async fn default_cancel_execution_fenced_fails_closed_without_non_atomic_fallback() {
+    use chrono::{DateTime, Utc};
+    use stasis::application::runtime::in_memory_runtime::InMemoryJobStore;
+    use stasis::domain::runtime::job::{Job, NewJob};
+    use stasis::domain::runtime::placement::WorkerCapabilities;
+    use stasis::ports::outbound::runtime::job_store::JobStore;
+
+    /// Minimal custom `JobStore` delegating `get` and `cancel_execution` but
+    /// deliberately NOT overriding `cancel_execution_fenced`.
+    struct UnfencedCustomStore {
+        inner: InMemoryJobStore,
+    }
+
+    #[async_trait]
+    impl JobStore for UnfencedCustomStore {
+        async fn insert(&self, job: Job) -> stasis::domain::errors::Result<()> {
+            self.inner.insert(job).await
+        }
+        async fn save(&self, job: Job) -> stasis::domain::errors::Result<()> {
+            self.inner.save(job).await
+        }
+        async fn get(&self, id: &str) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner.get(id).await
+        }
+        async fn lease_due(
+            &self,
+            queue: &str,
+            worker_id: &str,
+            now: DateTime<Utc>,
+            lease_seconds: i64,
+            worker: &WorkerCapabilities,
+        ) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner
+                .lease_due(queue, worker_id, now, lease_seconds, worker)
+                .await
+        }
+        async fn heartbeat(
+            &self,
+            job_id: &str,
+            worker_id: &str,
+            now: DateTime<Utc>,
+            lease_seconds: i64,
+        ) -> stasis::domain::errors::Result<()> {
+            self.inner
+                .heartbeat(job_id, worker_id, now, lease_seconds)
+                .await
+        }
+        async fn list_by_state(&self, state: JobState) -> stasis::domain::errors::Result<Vec<Job>> {
+            self.inner.list_by_state(state).await
+        }
+        async fn list_expired_leases(
+            &self,
+            now: DateTime<Utc>,
+        ) -> stasis::domain::errors::Result<Vec<Job>> {
+            self.inner.list_expired_leases(now).await
+        }
+        async fn delete(&self, id: &str) -> stasis::domain::errors::Result<bool> {
+            self.inner.delete(id).await
+        }
+        async fn prune_terminal_before(
+            &self,
+            cutoff: DateTime<Utc>,
+        ) -> stasis::domain::errors::Result<usize> {
+            self.inner.prune_terminal_before(cutoff).await
+        }
+        async fn cancel_execution(
+            &self,
+            job_id: &str,
+        ) -> stasis::domain::errors::Result<Option<Job>> {
+            self.inner.cancel_execution(job_id).await
+        }
+    }
+
+    let store = UnfencedCustomStore {
+        inner: InMemoryJobStore::default(),
+    };
+    let job = NewJob {
+        id: "unfenced-1".into(),
+        queue: "reports".into(),
+        job_type: GenerateReport::NAME.into(),
+        payload_ref: stasis::application::runtime::typed_job::encode_typed_payload(
+            &GenerateReport {
+                account_id: "acct-1".into(),
+                fail: false,
+            },
+        )
+        .unwrap(),
+        priority: 100,
+        max_attempts: 1,
+        idempotency_key: "unfenced-1".into(),
+        correlation_id: "corr-1".into(),
+        causation_id: "cause-1".into(),
+        trace_id: "trace-1".into(),
+        input_provenance: None,
+        placement: Default::default(),
+        scheduled_at: Utc::now(),
+        backoff_policy: Default::default(),
+    }
+    .into_job();
+    store.insert(job).await.unwrap();
+
+    let err = store
+        .cancel_execution_fenced("unfenced-1", GenerateReport::NAME, Some(1), Some(1))
+        .await
+        .expect_err("default cancel_execution_fenced must fail closed");
+    assert!(
+        matches!(err, StasisError::PortFailure(_)),
+        "expected PortFailure, got {err:?}"
+    );
+
+    // Crucial: the stored job must NOT have been mutated by a non-atomic fallback.
+    let stored = store.get("unfenced-1").await.unwrap().unwrap();
+    assert_eq!(stored.state, JobState::Enqueued);
+}

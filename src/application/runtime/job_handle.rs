@@ -217,20 +217,20 @@ impl<J: StasisJob> JobHandle<J> {
     /// Atomically cancels the durable job only if its contract identity, version, and
     /// bound incarnation match, then signals any local in-flight worker execution.
     pub async fn cancel(&self) -> Result<bool> {
-        // Validate full typed payload compatibility for legacy v1 handles before invoking
-        // the atomic backend fence (which validates contract name, version, and incarnation
-        // atomically inside the storage transaction).
-        if let Some(current) = self.job_store.get(&self.job_id).await? {
-            validate_job_contract::<J>(&current, self.expected_incarnation)?;
-        }
+        // Validate full typed payload compatibility (including legacy v1 JSON deserialization)
+        // before invoking the atomic backend fence, and pin the backend fence to either the
+        // handle's bound incarnation or the exact incarnation just validated so a concurrent
+        // delete+recreate with an unvalidated legacy payload cannot be cancelled.
+        let Some(current) = self.job_store.get(&self.job_id).await? else {
+            return Ok(false);
+        };
+        validate_job_contract::<J>(&current, self.expected_incarnation)?;
+        let fenced_incarnation = self
+            .expected_incarnation
+            .or((current.incarnation > 0).then_some(current.incarnation));
         let Some(canceled) = self
             .job_store
-            .cancel_execution_fenced(
-                &self.job_id,
-                J::NAME,
-                Some(J::VERSION),
-                self.expected_incarnation,
-            )
+            .cancel_execution_fenced(&self.job_id, J::NAME, Some(J::VERSION), fenced_incarnation)
             .await?
         else {
             return Ok(false);

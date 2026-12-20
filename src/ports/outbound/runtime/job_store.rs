@@ -82,6 +82,10 @@ pub trait JobStore: StoreBound {
     /// - Returns `Err(crate::domain::errors::StasisError::ContractMismatch)` without
     ///   mutating the stored job if the contract name, envelope version, or incarnation
     ///   does not match.
+    ///
+    /// The default implementation fails closed rather than performing a non-atomic
+    /// read-then-cancel; backends that support fenced typed cancellation must override
+    /// this method inside an atomic lock, transaction, or CAS fence.
     async fn cancel_execution_fenced(
         &self,
         job_id: &str,
@@ -89,16 +93,15 @@ pub trait JobStore: StoreBound {
         expected_version: Option<u32>,
         expected_incarnation: Option<u64>,
     ) -> Result<Option<Job>> {
-        let Some(current) = self.get(job_id).await? else {
-            return Ok(None);
-        };
-        crate::domain::runtime::typed_contract::validate_job_identity_fields(
-            &current,
+        let _ = (
+            job_id,
             expected_job_type,
             expected_version,
             expected_incarnation,
-        )?;
-        self.cancel_execution(job_id).await
+        );
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "native atomic fenced cancellation unsupported".into(),
+        ))
     }
     async fn acknowledge_cleanup(
         &self,

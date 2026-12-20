@@ -2001,7 +2001,24 @@ impl SurrealJobStore {
             // Stale CAS: re-read on next iteration to detect replacement incarnation,
             // contract mismatch, terminal completion, or retry against concurrent lease.
         }
-        Ok(None)
+        let Some(current) = self.get(job_id).await? else {
+            return Ok(None);
+        };
+        if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
+            crate::domain::runtime::typed_contract::validate_job_identity_fields(
+                &current,
+                expected_job_type,
+                expected_version,
+                expected_incarnation,
+            )?;
+        }
+        if crate::application::runtime::runtime_job_dx::is_terminal(&current.state) {
+            return Ok(None);
+        }
+        Err(Self::port_err(
+            "atomic cancellation",
+            "exhausted concurrent modification retries",
+        ))
     }
 
     fn collect_response_errors(mut response: surrealdb::IndexedResults) -> Option<String> {
