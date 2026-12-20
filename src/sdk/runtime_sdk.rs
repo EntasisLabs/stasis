@@ -10,7 +10,7 @@ use crate::application::runtime::stasis_runtime_builder::StasisRuntimeBuilder;
 use crate::application::runtime::typed_job::{JobConsumer, TypedEnqueueBuilder};
 use crate::domain::errors::Result;
 use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundProtocol};
-use crate::domain::runtime::job::{JobState, NewJob};
+use crate::domain::runtime::job::{CancelOutcome, JobState, NewJob};
 use crate::domain::runtime::placement::WorkerCapabilities;
 use crate::domain::runtime::recurring::RecurringDefinition;
 use crate::domain::runtime::resource_lease::{FencingToken, ResourceLease};
@@ -32,10 +32,7 @@ pub struct RuntimeStatsSnapshot {
     pub recurring_definitions: usize,
 }
 
-async fn finish_receive(
-    task: tokio::task::JoinHandle<Result<()>>,
-    label: &str,
-) -> Result<()> {
+async fn finish_receive(task: tokio::task::JoinHandle<Result<()>>, label: &str) -> Result<()> {
     task.await.map_err(|err| {
         crate::domain::errors::StasisError::PortFailure(format!("{label} receive task: {err}"))
     })?
@@ -353,6 +350,17 @@ impl RuntimeSdk {
         }
     }
 
+    /// Register a legacy raw JSON handler alongside typed versions of the same name.
+    pub fn register_legacy_handler<H: JobHandler + 'static>(&self, handler: H) -> Result<()> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.register_legacy_handler(handler),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.register_legacy_handler(handler),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.register_legacy_handler(handler),
+        }
+    }
+
     /// Registers a portable typed job contract without registering a local executable consumer.
     ///
     /// Suitable for distributed producers that declare and discover contracts without hosting
@@ -513,6 +521,28 @@ impl RuntimeSdk {
             RuntimeComposition::Surreal(rt) => rt.list_poison_records(limit).await,
             #[cfg(feature = "sqlite")]
             RuntimeComposition::Sqlite(rt) => rt.list_poison_records(limit).await,
+        }
+    }
+
+    /// Atomically cancel the observed incarnation only in the authorized states.
+    pub async fn cancel_if(
+        &self,
+        job_id: &str,
+        incarnation: u64,
+        allowed_states: &[JobState],
+    ) -> Result<CancelOutcome> {
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => {
+                rt.cancel_if(job_id, incarnation, allowed_states).await
+            }
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => {
+                rt.cancel_if(job_id, incarnation, allowed_states).await
+            }
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => {
+                rt.cancel_if(job_id, incarnation, allowed_states).await
+            }
         }
     }
 

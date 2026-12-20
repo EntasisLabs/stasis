@@ -589,3 +589,168 @@ async fn surreal_kv_restart_preserves_caller_assigned_identity_and_conflict_chec
     drop(rt2);
     let _ = std::fs::remove_dir_all(&path);
 }
+
+struct LegacyReport;
+#[async_trait]
+impl JobHandler for LegacyReport {
+    fn job_type(&self) -> &'static str {
+        GenerateReport::NAME
+    }
+    async fn execute(
+        &self,
+        job: &stasis::domain::runtime::job::Job,
+    ) -> Result<JobExecutionOutcome> {
+        let raw: GenerateReport = serde_json::from_str(&job.payload_ref).unwrap();
+        Ok(JobExecutionOutcome::Success {
+            output_provenance: None,
+            execution_id: Some(job.id.clone()),
+            diagnostics: Some(raw.report_type),
+        })
+    }
+}
+
+#[tokio::test]
+async fn mixed_legacy_recurring_and_typed_retry() {
+    for (backend, runtime) in all_runtimes("mixed").await {
+        let raw = r#"{"account_id":"a","report_type":"legacy"}"#;
+        runtime
+            .register_recurring(RecurringDefinition {
+                id: "old-schedule".into(),
+                queue: "default".into(),
+                job_type: GenerateReport::NAME.into(),
+                payload_template_ref: raw.into(),
+                cron_expr: "0 * * * * * *".into(),
+                timezone: "UTC".into(),
+                jitter_seconds: 0,
+                enabled: true,
+                max_attempts: 2,
+                next_run_at: runtime.clock().now() - chrono::Duration::seconds(1),
+                last_run_at: None,
+                lease_owner: None,
+                lease_expires_at: None,
+            })
+            .await
+            .unwrap();
+        let attempts = Arc::new(AtomicU32::new(0));
+        let consumer = || FlakyReportConsumer {
+            attempts: attempts.clone(),
+            fail_first: true,
+        };
+        if backend == "memory" {
+            runtime.register_legacy_handler(LegacyReport).unwrap();
+            runtime.register_consumer(consumer()).unwrap();
+        } else {
+            runtime.register_consumer(consumer()).unwrap();
+            runtime.register_legacy_handler(LegacyReport).unwrap();
+        }
+        assert!(runtime.register_handler(LegacyReport).is_err());
+        assert!(runtime.register_legacy_handler(LegacyReport).is_err());
+        assert!(runtime.register_consumer(consumer()).is_err());
+        assert_eq!(
+            runtime
+                .materialize_recurring_now("scheduler")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            runtime
+                .materialize_recurring_now("scheduler")
+                .await
+                .unwrap(),
+            0
+        );
+        let legacy = runtime
+            .process_once("default", "worker")
+            .await
+            .unwrap()
+            .unwrap();
+        let legacy = runtime.get_job(&legacy).await.unwrap().unwrap();
+        assert_eq!(legacy.state, JobState::Succeeded);
+        assert_eq!(legacy.payload_ref, raw);
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+        let payload = GenerateReport {
+            account_id: "a".into(),
+            report_type: "typed".into(),
+        };
+        let id = runtime
+            .enqueue_job(payload.clone())
+            .idempotency_key("mixed-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .enqueue_job(payload)
+                .idempotency_key("mixed-key")
+                .send()
+                .await
+                .unwrap(),
+            id
+        );
+        assert_eq!(
+            runtime.process_once("default", "worker").await.unwrap(),
+            Some(id.clone())
+        );
+        assert_eq!(
+            runtime.process_once("default", "worker").await.unwrap(),
+            Some(id.clone())
+        );
+        let typed = runtime.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(typed.state, JobState::Succeeded);
+        let (version, projection) = project_job_payload(&typed.payload_ref).unwrap();
+        assert_eq!(version, Some(1));
+        assert_eq!(projection["report_type"], "typed");
+        assert_eq!(project_job_payload(raw).unwrap().1["report_type"], "legacy");
+        // External projections retain non-default retention values and display labels.
+        let (version, input) = project_job_payload(
+            r#"{"version":1,"payload":{"display_name":"maintenance","retention_days":7}}"#,
+        )
+        .unwrap();
+        assert_eq!(version, Some(1));
+        assert_eq!(input["display_name"], "maintenance");
+        assert_eq!(input["retention_days"], 7);
+        assert!(project_job_payload(r#"{"version":1,"version":2,"payload":{}}"#).is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        for (n, malformed) in [
+            r#"{"version":1}"#,
+            r#"{"payload":{}}"#,
+            r#"{"version":99,"payload":{}}"#,
+            r#"{"version":1,"payload":{}}"#,
+            r#"{"version":1,"version":1,"payload":{"account_id":"a","report_type":"bad"}}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("bad-{n}");
+            runtime
+                .enqueue(NewJob {
+                    id: id.clone(),
+                    queue: "default".into(),
+                    job_type: GenerateReport::NAME.into(),
+                    payload_ref: malformed.into(),
+                    priority: 0,
+                    max_attempts: 1,
+                    idempotency_key: id.clone(),
+                    correlation_id: id.clone(),
+                    causation_id: id.clone(),
+                    trace_id: id.clone(),
+                    input_provenance: None,
+                    placement: Default::default(),
+                    scheduled_at: runtime.clock().now(),
+                    backoff_policy: Default::default(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                runtime.process_once("default", "worker").await.unwrap(),
+                Some(id.clone())
+            );
+            assert_ne!(
+                runtime.get_job(&id).await.unwrap().unwrap().state,
+                JobState::Succeeded
+            );
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+}

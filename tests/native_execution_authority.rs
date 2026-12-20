@@ -362,3 +362,184 @@ async fn memory_authority_barriers() {
 async fn actual_surreal_authority_barriers() {
     barriers(Backend::surreal().await).await;
 }
+
+async fn conditional_cancellation(b: Backend) {
+    use stasis::domain::runtime::job::CancelOutcome;
+    let allowed = [JobState::Enqueued, JobState::Leased];
+    let id = "conditional";
+    assert!(matches!(
+        b.jobs.cancel_execution_if(id, 1, &allowed).await.unwrap(),
+        CancelOutcome::Missing
+    ));
+    b.jobs.insert(job(id)).await.unwrap();
+    let queued = b.jobs.get(id).await.unwrap().unwrap();
+    let leased = b
+        .jobs
+        .lease_due("q", "worker", Utc::now(), 120, &WorkerCapabilities::any())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(leased.incarnation, queued.incarnation);
+    // The worker wins between the caller's observed pending state and cancellation.
+    let mut running = leased.clone();
+    running.state = JobState::Running;
+    b.jobs.save(running).await.unwrap();
+    let running = b.jobs.get(id).await.unwrap().unwrap();
+    assert!(matches!(
+        b.jobs
+            .cancel_execution_if(id, queued.incarnation, &allowed)
+            .await
+            .unwrap(),
+        CancelOutcome::DisallowedState(JobState::Running)
+    ));
+    assert!(matches!(
+        b.jobs
+            .cancel_execution_if(id, queued.incarnation + 1, &[JobState::Running])
+            .await
+            .unwrap(),
+        CancelOutcome::StaleIncarnation
+    ));
+    assert_eq!(b.count(id).await, (0, 0));
+    assert!(b.jobs.pending_lifecycle().await.unwrap().is_empty());
+    assert!(
+        b.jobs
+            .cleanup_receipt(id, running.execution_epoch)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Expiry returns work to the pending queue. Cancel a fresh lease instead.
+    let grant = ExecutionGrant::from_job(&running).unwrap();
+    b.jobs
+        .heartbeat_granted(&grant, Utc::now(), 0, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        b.jobs.recover_execution(&running).await.unwrap(),
+        CommitResult::Committed
+    );
+    let leased = b
+        .jobs
+        .lease_due("q", "worker", Utc::now(), 120, &WorkerCapabilities::any())
+        .await
+        .unwrap()
+        .unwrap();
+    let before = b.count(id).await;
+    let receipts = b.jobs.pending_lifecycle().await.unwrap().len();
+    assert!(
+        matches!(b.jobs.cancel_execution_if(id, queued.incarnation, &allowed).await.unwrap(), CancelOutcome::Committed(job) if job.state == JobState::Canceled)
+    );
+    assert!(matches!(
+        b.jobs
+            .cancel_execution_if(id, queued.incarnation, &allowed)
+            .await
+            .unwrap(),
+        CancelOutcome::AlreadyCanceled
+    ));
+    assert_eq!(b.count(id).await, (before.0, before.1 + 1));
+    assert_eq!(
+        b.jobs.pending_lifecycle().await.unwrap().len(),
+        receipts + 1
+    );
+    assert!(
+        b.jobs
+            .cleanup_receipt(id, leased.execution_epoch)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_ne!(
+        b.jobs.recover_execution(&leased).await.unwrap(),
+        CommitResult::Committed
+    );
+    b.jobs.delete(id).await.unwrap();
+    b.jobs.insert(job(id)).await.unwrap();
+    assert!(matches!(
+        b.jobs
+            .cancel_execution_if(id, queued.incarnation, &allowed)
+            .await
+            .unwrap(),
+        CancelOutcome::StaleIncarnation
+    ));
+    let replacement = b.jobs.get(id).await.unwrap().unwrap();
+    assert_eq!(replacement.state, JobState::Enqueued);
+    assert!(matches!(
+        b.jobs
+            .cancel_execution_if(id, replacement.incarnation, &allowed)
+            .await
+            .unwrap(),
+        CancelOutcome::Committed(_)
+    ));
+    for n in 0..4 {
+        let id = format!("conditional-race-{n}");
+        b.jobs.insert(job(&id)).await.unwrap();
+        let leased = b
+            .jobs
+            .lease_due("q", "worker", Utc::now(), 120, &WorkerCapabilities::any())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut running = leased.clone();
+        running.state = JobState::Running;
+        let (cancel, start) = tokio::join!(
+            b.jobs
+                .cancel_execution_if(&id, leased.incarnation, &allowed),
+            b.jobs.save(running)
+        );
+        let current = b.jobs.get(&id).await.unwrap().unwrap();
+        match cancel.unwrap() {
+            CancelOutcome::Committed(_) => {
+                assert!(start.is_err());
+                assert_eq!(current.state, JobState::Canceled);
+                assert_eq!(b.count(&id).await, (0, 1));
+            }
+            CancelOutcome::DisallowedState(JobState::Running) => {
+                start.unwrap();
+                assert_eq!(current.state, JobState::Running);
+                assert_eq!(b.count(&id).await, (0, 0));
+            }
+            other => panic!("unexpected race result: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn conditional_cancel_memory() {
+    conditional_cancellation(Backend::memory()).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn conditional_cancel_sqlite() {
+    use stasis::application::runtime::sqlite_runtime::SqliteRuntime;
+    let rt = SqliteRuntime::open_memory().unwrap();
+    conditional_cancellation(Backend {
+        jobs: Arc::new(rt.job_store),
+        attempts: Arc::new(rt.job_attempt_store),
+        outbox: Arc::new(rt.outbox_store),
+    })
+    .await;
+}
+
+#[cfg(feature = "surreal-native")]
+#[tokio::test]
+async fn conditional_cancel_surreal() {
+    conditional_cancellation(Backend::surreal().await).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn conditional_cancel_durable_object_executor() {
+    use stasis::infrastructure::sqlite::{
+        DurableSqliteKernel, ExecutorJobAttemptStore, ExecutorJobStore, RusqliteExecutor,
+        safety_stores::ExecutorOutboxStore,
+    };
+    let exec = Arc::new(RusqliteExecutor::open_in_memory().unwrap());
+    let _kernel = DurableSqliteKernel::open(exec.clone()).unwrap();
+    conditional_cancellation(Backend {
+        jobs: Arc::new(ExecutorJobStore::new(exec.clone())),
+        attempts: Arc::new(ExecutorJobAttemptStore::new(exec.clone())),
+        outbox: Arc::new(ExecutorOutboxStore::new(exec)),
+    })
+    .await;
+}

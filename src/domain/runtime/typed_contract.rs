@@ -305,29 +305,39 @@ pub fn inspect_typed_envelope(payload_ref: &str) -> TypedEnvelopeInspection {
     if let Some(obj) = value.as_object()
         && (obj.contains_key("version") || obj.contains_key("payload"))
     {
-        if !obj.contains_key("payload") {
-            return TypedEnvelopeInspection::Malformed(
-                "typed envelope is missing required 'payload' field".into(),
-            );
-        }
-        let Some(version_val) = obj.get("version") else {
-            return TypedEnvelopeInspection::Malformed(
-                "typed envelope is missing required 'version' field".into(),
-            );
-        };
-        let Some(version_u64) = version_val.as_u64() else {
-            return TypedEnvelopeInspection::Malformed(
-                "typed envelope 'version' field must be an unsigned integer".into(),
-            );
-        };
-        return match u32::try_from(version_u64) {
-            Ok(version) => TypedEnvelopeInspection::Versioned(version),
-            Err(_) => TypedEnvelopeInspection::Malformed(format!(
-                "typed envelope version {version_u64} exceeds u32::MAX"
-            )),
+        // Deserialize from the original bytes rather than the Value map: serde
+        // rejects duplicate envelope fields instead of accepting the last value.
+        return match serde_json::from_str::<TypedJobEnvelope<Value>>(payload_ref) {
+            Ok(envelope) => TypedEnvelopeInspection::Versioned(envelope.version),
+            Err(err) => {
+                TypedEnvelopeInspection::Malformed(format!("invalid typed envelope: {err}"))
+            }
         };
     }
     TypedEnvelopeInspection::LegacyRawJson
+}
+
+/// Project the logical input document from a raw JSON job or a typed envelope.
+/// Returns the envelope version (if any) and the logical payload, without
+/// applying serde defaults or changing the persisted wire representation.
+/// External consumers should check the version before interpreting the payload.
+pub fn project_job_payload(
+    payload_ref: &str,
+) -> crate::domain::errors::Result<(Option<u32>, Value)> {
+    use crate::domain::errors::StasisError;
+    match inspect_typed_envelope(payload_ref) {
+        TypedEnvelopeInspection::Malformed(reason) => Err(StasisError::ContractMismatch(reason)),
+        inspection => {
+            let mut value: Value = serde_json::from_str(payload_ref)
+                .map_err(|err| StasisError::ContractMismatch(err.to_string()))?;
+            match inspection {
+                TypedEnvelopeInspection::Versioned(version) => {
+                    Ok((Some(version), value["payload"].take()))
+                }
+                _ => Ok((None, value)),
+            }
+        }
+    }
 }
 
 /// Extracts the contract version from a serialized [`TypedJobEnvelope`], if present and valid.

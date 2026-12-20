@@ -26,7 +26,9 @@ use surrealdb::{Surreal, engine::any::Any};
 use surrealdb_types::SurrealValue;
 
 use crate::domain::errors::{Result, StasisError};
-use crate::domain::runtime::job::{BackoffPolicy, Job, JobState};
+use crate::domain::runtime::job::{
+    BackoffPolicy, CancelOutcome, Job, JobState, cancellation_denial,
+};
 use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
 use crate::domain::runtime::provenance::{ProvenanceRef, SttpProvenanceAdapter};
 use crate::domain::runtime::recurring::RecurringDefinition;
@@ -503,7 +505,7 @@ COMMIT TRANSACTION;
         Ok(())
     }
     async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> {
-        self.cancel_execution_internal(job_id, None).await
+        self.cancel_execution_internal(job_id, None, None).await.map(CancelOutcome::into_committed)
     }
     async fn cancel_execution_fenced(
         &self,
@@ -515,8 +517,12 @@ COMMIT TRANSACTION;
         self.cancel_execution_internal(
             job_id,
             Some((expected_job_type, expected_version, expected_incarnation)),
+            None,
         )
-        .await
+        .await.map(CancelOutcome::into_committed)
+    }
+    async fn cancel_execution_if(&self, job_id: &str, incarnation: u64, allowed_states: &[JobState]) -> Result<CancelOutcome> {
+        self.cancel_execution_internal(job_id, None, Some((incarnation, allowed_states))).await
     }
     async fn acknowledge_cleanup(
         &self,
@@ -641,6 +647,7 @@ COMMIT TRANSACTION;
         let response = self
             .db
             .query(execution_transactions::CANCEL_EXECUTION)
+            .bind(("expected_state", JobRecord::from(current.clone()).state))
             .bind(("table", self.table.clone()))
             .bind(("receipt_table", self.receipt_table()))
             .bind(("cleanup_table", self.cleanup_table()))
@@ -1946,11 +1953,12 @@ impl SurrealJobStore {
         &self,
         job_id: &str,
         fence: Option<(&str, Option<u32>, Option<u64>)>,
-    ) -> Result<Option<Job>> {
+        condition: Option<(u64, &[JobState])>,
+    ) -> Result<CancelOutcome> {
         self.initialize_execution_schema().await?;
         for _ in 0..6 {
             let Some(current) = self.get(job_id).await? else {
-                return Ok(None);
+                return Ok(CancelOutcome::Missing);
             };
             if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
                 crate::domain::runtime::typed_contract::validate_job_identity_fields(
@@ -1960,8 +1968,8 @@ impl SurrealJobStore {
                     expected_incarnation,
                 )?;
             }
-            if crate::application::runtime::runtime_job_dx::is_terminal(&current.state) {
-                return Ok(None);
+            if let Some(denial) = cancellation_denial(&current, condition) {
+                return Ok(denial);
             }
             let (job, event, receipt) = cancellation(&current, self.clock.now());
             let key = event.event_id.clone();
@@ -1983,6 +1991,7 @@ impl SurrealJobStore {
                 .bind(("job_id", job_id.to_string()))
                 .bind(("epoch", current.execution_epoch))
                 .bind(("version", current.version))
+                .bind(("expected_state", JobRecord::from(current.clone()).state))
                 .bind((
                     "cleanup_key",
                     format!("{}:execution:{}", job_id, current.execution_epoch),
@@ -1995,14 +2004,25 @@ impl SurrealJobStore {
                 .bind(("attempt_data", None::<JobAttemptRecord>))
                 .await
                 .map_err(|e| Self::port_err("atomic cancellation", e))?;
-            if Self::decision(result)? == CommitResult::Committed {
-                return Ok(Some(job));
+            match Self::decision(result) {
+                Ok(CommitResult::Committed) => return Ok(CancelOutcome::Committed(Box::new(job))),
+                Ok(_) => {}
+                Err(error) => {
+                    let message = error.to_string().to_lowercase();
+                    if condition.is_none()
+                        || !(message.contains("transaction can be retried")
+                            || message.contains("read or write conflict")
+                            || message.contains("transaction conflict"))
+                    {
+                        return Err(error);
+                    }
+                }
             }
             // Stale CAS: re-read on next iteration to detect replacement incarnation,
             // contract mismatch, terminal completion, or retry against concurrent lease.
         }
         let Some(current) = self.get(job_id).await? else {
-            return Ok(None);
+            return Ok(CancelOutcome::Missing);
         };
         if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
             crate::domain::runtime::typed_contract::validate_job_identity_fields(
@@ -2012,8 +2032,8 @@ impl SurrealJobStore {
                 expected_incarnation,
             )?;
         }
-        if crate::application::runtime::runtime_job_dx::is_terminal(&current.state) {
-            return Ok(None);
+        if let Some(denial) = cancellation_denial(&current, condition) {
+            return Ok(denial);
         }
         Err(Self::port_err(
             "atomic cancellation",

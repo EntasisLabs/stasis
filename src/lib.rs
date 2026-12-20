@@ -168,7 +168,7 @@ pub mod runtime_prelude {
         InboundAccept, InboundDisposition, InboundProtocol,
     };
     pub use crate::domain::runtime::job::{
-        BackoffPolicy, JobId, JobState, JobSubmission, NewJob, validate_job_id,
+        BackoffPolicy, CancelOutcome, JobId, JobState, JobSubmission, NewJob, validate_job_id,
     };
     pub use crate::domain::runtime::job_continuation::ContinuationTrigger;
     pub use crate::domain::runtime::placement::{PlacementConstraints, WorkerCapabilities};
@@ -182,6 +182,7 @@ pub mod runtime_prelude {
     pub use crate::domain::runtime::step::LoseStepCommit;
     pub use crate::domain::runtime::typed_contract::{
         JobContract, JobDeclaration, RegisteredJobContract, RetryPolicy, StasisEvent, StasisJob,
+        project_job_payload,
     };
     pub use stasis_macros::StasisJob;
 }

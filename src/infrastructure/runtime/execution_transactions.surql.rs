@@ -84,7 +84,7 @@ pub const CANCEL_EXECUTION: &str = r#"
 BEGIN TRANSACTION;
 LET $current = SELECT * FROM ONLY type::record($table, $job_id);
 LET $committed = $current != NONE AND $current.version = $version
-    AND $current.execution_epoch = $epoch AND ($current.incarnation ?? 0) = $job_data.incarnation AND $current.state IN ['enqueued', 'leased', 'running'];
+    AND $current.execution_epoch = $epoch AND ($current.incarnation ?? 0) = $job_data.incarnation AND $current.state = $expected_state AND $current.state IN ['enqueued', 'leased', 'running'];
 IF $committed {
     UPDATE durable_wait SET status = 'cancelled', updated_at = time::now() WHERE job_id = $job_id AND incarnation = $job_data.incarnation AND status = 'pending';
     DELETE type::table($staged_table) WHERE parent_id = $job_id AND epoch = $epoch;

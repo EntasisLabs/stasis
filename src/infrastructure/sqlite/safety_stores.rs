@@ -8,7 +8,7 @@ use super::{
 use crate::domain::errors::Result;
 use crate::domain::runtime::{
     durable_wait::{DurableSignalRecord, DurableWaitRecord, DurableWaitStatus},
-    job::{Job, JobState},
+    job::{CancelOutcome, Job, JobState},
     job_attempt::JobAttempt,
     job_continuation::JobContinuation,
     outbox::{OutboxClaim, OutboxEvent},
@@ -71,6 +71,7 @@ async fn heartbeat_granted(
         progress: Option<String>,
     ) -> Result<()> { self.state.run(Scope::Job(grant.job_id.clone()), |v| ready(JobStore::heartbeat_granted(&v.jobs, grant, now, lease_seconds, progress))) }
 async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution(&v.jobs, job_id))) }
+async fn cancel_execution_if(&self, job_id: &str, incarnation: u64, allowed_states: &[JobState]) -> Result<CancelOutcome> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution_if(&v.jobs, job_id, incarnation, allowed_states))) }
 async fn cancel_execution_fenced(
         &self,
         job_id: &str,
@@ -212,6 +213,7 @@ async fn heartbeat_granted(
         progress: Option<String>,
     ) -> Result<()> { self.state.run(Scope::Job(grant.job_id.clone()), |v| ready(JobStore::heartbeat_granted(&v.jobs, grant, now, lease_seconds, progress))) }
 async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution(&v.jobs, job_id))) }
+async fn cancel_execution_if(&self, job_id: &str, incarnation: u64, allowed_states: &[JobState]) -> Result<CancelOutcome> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution_if(&v.jobs, job_id, incarnation, allowed_states))) }
 async fn cancel_execution_fenced(
         &self,
         job_id: &str,
