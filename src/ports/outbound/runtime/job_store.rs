@@ -73,6 +73,33 @@ pub trait JobStore: StoreBound {
             "native atomic cancellation unsupported".into(),
         ))
     }
+
+    /// Atomically cancels `job_id` only if the stored job matches `expected_job_type`,
+    /// optional `expected_version`, and optional `expected_incarnation`.
+    ///
+    /// - Returns `Ok(None)` when no job exists at `job_id`, or when the matching job is
+    ///   already terminal.
+    /// - Returns `Err(crate::domain::errors::StasisError::ContractMismatch)` without
+    ///   mutating the stored job if the contract name, envelope version, or incarnation
+    ///   does not match.
+    async fn cancel_execution_fenced(
+        &self,
+        job_id: &str,
+        expected_job_type: &str,
+        expected_version: Option<u32>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Option<Job>> {
+        let Some(current) = self.get(job_id).await? else {
+            return Ok(None);
+        };
+        crate::domain::runtime::typed_contract::validate_job_identity_fields(
+            &current,
+            expected_job_type,
+            expected_version,
+            expected_incarnation,
+        )?;
+        self.cancel_execution(job_id).await
+    }
     async fn acknowledge_cleanup(
         &self,
         grant: &crate::domain::runtime::execution::ExecutionGrant,

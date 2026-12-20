@@ -283,13 +283,116 @@ pub struct TypedJobEnvelope<T> {
     pub payload: T,
 }
 
-/// Extracts the contract version from a serialized [`TypedJobEnvelope`], if present.
-pub fn extract_typed_envelope_version(payload_ref: &str) -> Option<u32> {
-    let value: Value = serde_json::from_str(payload_ref).ok()?;
-    let obj = value.as_object()?;
-    if !obj.contains_key("payload") {
-        return None;
+/// Classification of a stored job's serialized payload envelope for contract validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypedEnvelopeInspection {
+    /// Valid typed envelope with an integer contract version and `payload` field.
+    Versioned(u32),
+    /// Valid non-envelope JSON payload from a pre-versioned legacy submission.
+    ///
+    /// Explicit legacy compatibility rule: only permitted for contract version `1`
+    /// (and, in typed handles, only when the JSON also deserializes as `J`).
+    LegacyRawJson,
+    /// Invalid JSON or malformed typed envelope (e.g. missing/non-integer `version`
+    /// alongside `payload`, or `version` without `payload`).
+    Malformed(String),
+}
+
+/// Inspects a stored job's `payload_ref` to distinguish valid versioned typed envelopes,
+/// pre-versioned legacy JSON payloads, and malformed envelopes.
+pub fn inspect_typed_envelope(payload_ref: &str) -> TypedEnvelopeInspection {
+    let value: Value = match serde_json::from_str(payload_ref) {
+        Ok(value) => value,
+        Err(err) => {
+            return TypedEnvelopeInspection::Malformed(format!("invalid JSON payload: {err}"));
+        }
+    };
+    if let Some(obj) = value.as_object()
+        && (obj.contains_key("version") || obj.contains_key("payload"))
+    {
+        if !obj.contains_key("payload") {
+            return TypedEnvelopeInspection::Malformed(
+                "typed envelope is missing required 'payload' field".into(),
+            );
+        }
+        let Some(version_val) = obj.get("version") else {
+            return TypedEnvelopeInspection::Malformed(
+                "typed envelope is missing required 'version' field".into(),
+            );
+        };
+        let Some(version_u64) = version_val.as_u64() else {
+            return TypedEnvelopeInspection::Malformed(
+                "typed envelope 'version' field must be an unsigned integer".into(),
+            );
+        };
+        return match u32::try_from(version_u64) {
+            Ok(version) => TypedEnvelopeInspection::Versioned(version),
+            Err(_) => TypedEnvelopeInspection::Malformed(format!(
+                "typed envelope version {version_u64} exceeds u32::MAX"
+            )),
+        };
     }
-    let version = obj.get("version")?.as_u64()?;
-    u32::try_from(version).ok()
+    TypedEnvelopeInspection::LegacyRawJson
+}
+
+/// Extracts the contract version from a serialized [`TypedJobEnvelope`], if present and valid.
+pub fn extract_typed_envelope_version(payload_ref: &str) -> Option<u32> {
+    match inspect_typed_envelope(payload_ref) {
+        TypedEnvelopeInspection::Versioned(version) => Some(version),
+        TypedEnvelopeInspection::LegacyRawJson | TypedEnvelopeInspection::Malformed(_) => None,
+    }
+}
+
+/// Validates a stored [`crate::domain::runtime::job::Job`]'s contract name, optional
+/// contract version, and optional native incarnation against expected identity fields.
+///
+/// Used both by [`crate::application::runtime::job_handle::JobHandle`] and atomically
+/// inside backend `cancel_execution_fenced` transactions.
+pub fn validate_job_identity_fields(
+    job: &crate::domain::runtime::job::Job,
+    expected_job_type: &str,
+    expected_version: Option<u32>,
+    expected_incarnation: Option<u64>,
+) -> crate::domain::errors::Result<()> {
+    use crate::domain::errors::StasisError;
+
+    if job.job_type != expected_job_type {
+        return Err(StasisError::ContractMismatch(format!(
+            "job '{}' has contract '{}' but handle expects '{}'",
+            job.id, job.job_type, expected_job_type
+        )));
+    }
+    if let Some(expected_inc) = expected_incarnation
+        && job.incarnation != expected_inc
+    {
+        return Err(StasisError::ContractMismatch(format!(
+            "job '{}' incarnation mismatch: handle is bound to incarnation {}, stored job is incarnation {}",
+            job.id, expected_inc, job.incarnation
+        )));
+    }
+    if let Some(expected_ver) = expected_version {
+        match inspect_typed_envelope(&job.payload_ref) {
+            TypedEnvelopeInspection::Versioned(version) if version == expected_ver => {}
+            TypedEnvelopeInspection::Versioned(version) => {
+                return Err(StasisError::ContractMismatch(format!(
+                    "job '{}' has contract '{}' version {} but handle expects version {}",
+                    job.id, job.job_type, version, expected_ver
+                )));
+            }
+            TypedEnvelopeInspection::LegacyRawJson if expected_ver == 1 => {}
+            TypedEnvelopeInspection::LegacyRawJson => {
+                return Err(StasisError::ContractMismatch(format!(
+                    "job '{}' has legacy unversioned payload which is incompatible with '{}' version {}",
+                    job.id, job.job_type, expected_ver
+                )));
+            }
+            TypedEnvelopeInspection::Malformed(reason) => {
+                return Err(StasisError::ContractMismatch(format!(
+                    "job '{}' has malformed typed envelope for '{}' version {}: {reason}",
+                    job.id, job.job_type, expected_ver
+                )));
+            }
+        }
+    }
+    Ok(())
 }

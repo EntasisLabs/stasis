@@ -428,6 +428,63 @@ impl InMemoryJobStore {
         state.jobs.insert(job.id.clone(), job);
         Ok(true)
     }
+
+    fn cancel_execution_locked(
+        &self,
+        state: &mut NativeState,
+        job_id: &str,
+        fence: Option<(&str, Option<u32>, Option<u64>)>,
+    ) -> Result<Option<Job>> {
+        let Some(current) = state.jobs.get(job_id).cloned() else {
+            return Ok(None);
+        };
+        if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
+            crate::domain::runtime::typed_contract::validate_job_identity_fields(
+                &current,
+                expected_job_type,
+                expected_version,
+                expected_incarnation,
+            )?;
+        }
+        if runtime_job_dx::is_terminal(&current.state) {
+            return Ok(None);
+        }
+        let now = self.clock.now();
+        if let Some(grant) = ExecutionGrant::from_job(&current) {
+            state.cleanup.insert(
+                (job_id.into(), grant.epoch),
+                CleanupRecord {
+                    grant,
+                    evidence_json: None,
+                    return_observations: Vec::new(),
+                    acknowledged_at: None,
+                    retained_at: Some(now),
+                },
+            );
+        }
+        for wait in state.waits.values_mut().filter(|w| {
+            w.job_id == job_id
+                && w.incarnation == current.incarnation
+                && w.status == crate::domain::runtime::durable_wait::DurableWaitStatus::Pending
+        }) {
+            wait.status = crate::domain::runtime::durable_wait::DurableWaitStatus::Cancelled;
+            wait.updated_at = now;
+        }
+        state
+            .staged
+            .retain(|(id, epoch, _), _| id != job_id || *epoch != current.execution_epoch);
+        let (job, event, receipt) = cancellation(&current, now);
+        state.jobs.insert(job_id.into(), job.clone());
+        state.events.insert(event.event_id.clone(), event);
+        state.cancellations.insert(
+            format!(
+                "{}:incarnation:{}:cancel:{}",
+                current.id, current.incarnation, current.version
+            ),
+            receipt,
+        );
+        Ok(Some(job))
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -804,49 +861,24 @@ impl JobStore for InMemoryJobStore {
             .state
             .write()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
-        let Some(current) = state
-            .jobs
-            .get(job_id)
-            .cloned()
-            .filter(|j| !runtime_job_dx::is_terminal(&j.state))
-        else {
-            return Ok(None);
-        };
-        let now = self.clock.now();
-        if let Some(grant) = ExecutionGrant::from_job(&current) {
-            state.cleanup.insert(
-                (job_id.into(), grant.epoch),
-                CleanupRecord {
-                    grant,
-                    evidence_json: None,
-                    return_observations: Vec::new(),
-                    acknowledged_at: None,
-                    retained_at: Some(now),
-                },
-            );
-        }
-        for wait in state.waits.values_mut().filter(|w| {
-            w.job_id == job_id
-                && w.incarnation == current.incarnation
-                && w.status == crate::domain::runtime::durable_wait::DurableWaitStatus::Pending
-        }) {
-            wait.status = crate::domain::runtime::durable_wait::DurableWaitStatus::Cancelled;
-            wait.updated_at = now;
-        }
-        state
-            .staged
-            .retain(|(id, epoch, _), _| id != job_id || *epoch != current.execution_epoch);
-        let (job, event, receipt) = cancellation(&current, now);
-        state.jobs.insert(job_id.into(), job.clone());
-        state.events.insert(event.event_id.clone(), event);
-        state.cancellations.insert(
-            format!(
-                "{}:incarnation:{}:cancel:{}",
-                current.id, current.incarnation, current.version
-            ),
-            receipt,
-        );
-        Ok(Some(job))
+        self.cancel_execution_locked(&mut state, job_id, None)
+    }
+    async fn cancel_execution_fenced(
+        &self,
+        job_id: &str,
+        expected_job_type: &str,
+        expected_version: Option<u32>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Option<Job>> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        self.cancel_execution_locked(
+            &mut state,
+            job_id,
+            Some((expected_job_type, expected_version, expected_incarnation)),
+        )
     }
     async fn acknowledge_cleanup(
         &self,

@@ -608,7 +608,7 @@ where
     }
 
     /// Loads an existing job, validates that it exists and matches `(T::NAME, T::VERSION)`,
-    /// and returns a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle).
+    /// and returns an incarnation-bound typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle).
     pub async fn attach_job<T: StasisJob>(
         &self,
         job_id: impl Into<String>,
@@ -619,8 +619,18 @@ where
             .get(&job_id)
             .await?
             .ok_or_else(|| StasisError::PortFailure(format!("job not found: {job_id}")))?;
-        crate::application::runtime::job_handle::validate_job_contract::<T>(&job)?;
-        Ok(self.job_handle(job_id))
+        crate::application::runtime::job_handle::validate_job_contract::<T>(&job, None)?;
+        let incarnation = (job.incarnation > 0).then_some(job.incarnation);
+        Ok(
+            crate::application::runtime::job_handle::JobHandle::new_bound(
+                job_id,
+                incarnation,
+                Arc::new(self.job_store.clone()),
+                Arc::new(self.job_attempt_store.clone()),
+                self.clock.clone(),
+                self.in_flight.clone(),
+            ),
+        )
     }
 
     pub fn continue_with<C: StasisJob>(

@@ -71,6 +71,13 @@ async fn heartbeat_granted(
         progress: Option<String>,
     ) -> Result<()> { self.state.run(Scope::Job(grant.job_id.clone()), |v| ready(JobStore::heartbeat_granted(&v.jobs, grant, now, lease_seconds, progress))) }
 async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution(&v.jobs, job_id))) }
+async fn cancel_execution_fenced(
+        &self,
+        job_id: &str,
+        expected_job_type: &str,
+        expected_version: Option<u32>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution_fenced(&v.jobs, job_id, expected_job_type, expected_version, expected_incarnation))) }
 async fn acknowledge_cleanup(
         &self,
         grant: &crate::domain::runtime::execution::ExecutionGrant,
@@ -205,6 +212,13 @@ async fn heartbeat_granted(
         progress: Option<String>,
     ) -> Result<()> { self.state.run(Scope::Job(grant.job_id.clone()), |v| ready(JobStore::heartbeat_granted(&v.jobs, grant, now, lease_seconds, progress))) }
 async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution(&v.jobs, job_id))) }
+async fn cancel_execution_fenced(
+        &self,
+        job_id: &str,
+        expected_job_type: &str,
+        expected_version: Option<u32>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Option<Job>> { self.state.run(Scope::Cancel(job_id.to_string()), |v| ready(JobStore::cancel_execution_fenced(&v.jobs, job_id, expected_job_type, expected_version, expected_incarnation))) }
 async fn acknowledge_cleanup(
         &self,
         grant: &crate::domain::runtime::execution::ExecutionGrant,

@@ -503,51 +503,20 @@ COMMIT TRANSACTION;
         Ok(())
     }
     async fn cancel_execution(&self, job_id: &str) -> Result<Option<Job>> {
-        self.initialize_execution_schema().await?;
-        let Some(current) = self
-            .get(job_id)
-            .await?
-            .filter(|j| !crate::application::runtime::runtime_job_dx::is_terminal(&j.state))
-        else {
-            return Ok(None);
-        };
-        let (job, event, receipt) = cancellation(&current, self.clock.now());
-        let key = event.event_id.clone();
-        let cleanup = ExecutionGrant::from_job(&current).map(|grant| CleanupRecord {
-            grant,
-            evidence_json: None,
-            return_observations: Vec::new(),
-            acknowledged_at: None,
-            retained_at: Some(self.clock.now()),
-        });
-        let cleanup = cleanup.map(CleanupDbRecord::from_cleanup).transpose()?;
-        let result = self
-            .db
-            .query(execution_transactions::CANCEL_EXECUTION)
-            .bind(("table", self.table.clone()))
-            .bind(("receipt_table", self.receipt_table()))
-            .bind(("cleanup_table", self.cleanup_table()))
-            .bind(("staged_table", format!("{}_execution_staged", self.table)))
-            .bind(("job_id", job_id.to_string()))
-            .bind(("epoch", current.execution_epoch))
-            .bind(("version", current.version))
-            .bind((
-                "cleanup_key",
-                format!("{}:execution:{}", job_id, current.execution_epoch),
-            ))
-            .bind(("cleanup_data", cleanup))
-            .bind(("key", key.clone()))
-            .bind(("job_data", JobRecord::from(job.clone())))
-            .bind(("outbox_data", OutboxRecord::from(event)))
-            .bind(("receipt_data", ReceiptRecord::from_receipt(&key, &receipt)?))
-            .bind(("attempt_data", None::<JobAttemptRecord>))
-            .await
-            .map_err(|e| Self::port_err("atomic cancellation", e))?;
-        Ok(if Self::decision(result)? == CommitResult::Committed {
-            Some(job)
-        } else {
-            None
-        })
+        self.cancel_execution_internal(job_id, None).await
+    }
+    async fn cancel_execution_fenced(
+        &self,
+        job_id: &str,
+        expected_job_type: &str,
+        expected_version: Option<u32>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Option<Job>> {
+        self.cancel_execution_internal(
+            job_id,
+            Some((expected_job_type, expected_version, expected_incarnation)),
+        )
+        .await
     }
     async fn acknowledge_cleanup(
         &self,
@@ -1971,6 +1940,68 @@ impl SurrealJobStore {
             "submit job",
             "atomic submission exhausted transaction conflict retries",
         ))
+    }
+
+    async fn cancel_execution_internal(
+        &self,
+        job_id: &str,
+        fence: Option<(&str, Option<u32>, Option<u64>)>,
+    ) -> Result<Option<Job>> {
+        self.initialize_execution_schema().await?;
+        for _ in 0..6 {
+            let Some(current) = self.get(job_id).await? else {
+                return Ok(None);
+            };
+            if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
+                crate::domain::runtime::typed_contract::validate_job_identity_fields(
+                    &current,
+                    expected_job_type,
+                    expected_version,
+                    expected_incarnation,
+                )?;
+            }
+            if crate::application::runtime::runtime_job_dx::is_terminal(&current.state) {
+                return Ok(None);
+            }
+            let (job, event, receipt) = cancellation(&current, self.clock.now());
+            let key = event.event_id.clone();
+            let cleanup = ExecutionGrant::from_job(&current).map(|grant| CleanupRecord {
+                grant,
+                evidence_json: None,
+                return_observations: Vec::new(),
+                acknowledged_at: None,
+                retained_at: Some(self.clock.now()),
+            });
+            let cleanup = cleanup.map(CleanupDbRecord::from_cleanup).transpose()?;
+            let result = self
+                .db
+                .query(execution_transactions::CANCEL_EXECUTION)
+                .bind(("table", self.table.clone()))
+                .bind(("receipt_table", self.receipt_table()))
+                .bind(("cleanup_table", self.cleanup_table()))
+                .bind(("staged_table", format!("{}_execution_staged", self.table)))
+                .bind(("job_id", job_id.to_string()))
+                .bind(("epoch", current.execution_epoch))
+                .bind(("version", current.version))
+                .bind((
+                    "cleanup_key",
+                    format!("{}:execution:{}", job_id, current.execution_epoch),
+                ))
+                .bind(("cleanup_data", cleanup))
+                .bind(("key", key.clone()))
+                .bind(("job_data", JobRecord::from(job.clone())))
+                .bind(("outbox_data", OutboxRecord::from(event)))
+                .bind(("receipt_data", ReceiptRecord::from_receipt(&key, &receipt)?))
+                .bind(("attempt_data", None::<JobAttemptRecord>))
+                .await
+                .map_err(|e| Self::port_err("atomic cancellation", e))?;
+            if Self::decision(result)? == CommitResult::Committed {
+                return Ok(Some(job));
+            }
+            // Stale CAS: re-read on next iteration to detect replacement incarnation,
+            // contract mismatch, terminal completion, or retry against concurrent lease.
+        }
+        Ok(None)
     }
 
     fn collect_response_errors(mut response: surrealdb::IndexedResults) -> Option<String> {

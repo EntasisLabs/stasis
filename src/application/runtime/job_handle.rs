@@ -22,7 +22,7 @@ use crate::application::runtime::typed_job::decode_typed_output;
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::job::{Job, JobState};
 use crate::domain::runtime::job_attempt::{JobAttempt, JobAttemptOutcome};
-use crate::domain::runtime::typed_contract::{StasisJob, extract_typed_envelope_version};
+use crate::domain::runtime::typed_contract::StasisJob;
 use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore;
 use crate::ports::outbound::runtime::job_store::JobStore;
@@ -76,26 +76,33 @@ pub enum JobWaitOutcome<O> {
     TimedOut { state: JobState },
 }
 
-/// Validates that `job` matches the typed contract `(J::NAME, J::VERSION)`.
-pub(crate) fn validate_job_contract<J: StasisJob>(job: &Job) -> Result<()> {
-    if job.job_type != J::NAME {
-        return Err(StasisError::ContractMismatch(format!(
-            "job '{}' has contract '{}' but handle expects '{}'",
-            job.id,
-            job.job_type,
-            J::NAME
-        )));
-    }
-    if let Some(version) = extract_typed_envelope_version(&job.payload_ref)
-        && version != J::VERSION
-    {
-        return Err(StasisError::ContractMismatch(format!(
-            "job '{}' has contract '{}' version {} but handle expects version {}",
-            job.id,
-            job.job_type,
-            version,
-            J::VERSION
-        )));
+/// Validates that `job` matches the typed contract `(J::NAME, J::VERSION)` and optional
+/// bound native `expected_incarnation`.
+///
+/// Explicit legacy compatibility rule: a non-envelope raw JSON payload is accepted only
+/// when `J::VERSION == 1` and the payload deserializes cleanly as `J`. Malformed JSON
+/// or malformed typed envelopes are always rejected.
+pub(crate) fn validate_job_contract<J: StasisJob>(
+    job: &Job,
+    expected_incarnation: Option<u64>,
+) -> Result<()> {
+    use crate::domain::runtime::typed_contract::{
+        TypedEnvelopeInspection, inspect_typed_envelope, validate_job_identity_fields,
+    };
+
+    validate_job_identity_fields(job, J::NAME, Some(J::VERSION), expected_incarnation)?;
+    if matches!(
+        inspect_typed_envelope(&job.payload_ref),
+        TypedEnvelopeInspection::LegacyRawJson
+    ) {
+        serde_json::from_str::<J>(&job.payload_ref).map_err(|err| {
+            StasisError::ContractMismatch(format!(
+                "job '{}' legacy payload does not match contract '{}' version {}: {err}",
+                job.id,
+                J::NAME,
+                J::VERSION
+            ))
+        })?;
     }
     Ok(())
 }
@@ -103,9 +110,13 @@ pub(crate) fn validate_job_contract<J: StasisJob>(job: &Job) -> Result<()> {
 /// Backend-independent typed handle to a submitted durable Stasis job.
 ///
 /// Cloning is cheap and shares the underlying store handles. Dropping a handle
-/// does not cancel the durable job.
+/// does not cancel the durable job. Handles returned from [`TypedEnqueueBuilder::submit`](crate::application::runtime::typed_job::TypedEnqueueBuilder::submit)
+/// and [`RuntimeSdk::attach_job`](crate::sdk::runtime_sdk::RuntimeSdk::attach_job) are
+/// bound to the job's native incarnation so a stale handle cannot observe or cancel a
+/// replacement job created after deletion of the original ID.
 pub struct JobHandle<J: StasisJob> {
     job_id: String,
+    expected_incarnation: Option<u64>,
     job_store: Arc<dyn JobStore>,
     job_attempt_store: Arc<dyn JobAttemptStore>,
     clock: Arc<dyn Clock>,
@@ -117,6 +128,7 @@ impl<J: StasisJob> Clone for JobHandle<J> {
     fn clone(&self) -> Self {
         Self {
             job_id: self.job_id.clone(),
+            expected_incarnation: self.expected_incarnation,
             job_store: self.job_store.clone(),
             job_attempt_store: self.job_attempt_store.clone(),
             clock: self.clock.clone(),
@@ -130,6 +142,7 @@ impl<J: StasisJob> std::fmt::Debug for JobHandle<J> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JobHandle")
             .field("job_id", &self.job_id)
+            .field("expected_incarnation", &self.expected_incarnation)
             .field("job_type", &J::NAME)
             .field("contract_version", &J::VERSION)
             .finish()
@@ -144,8 +157,20 @@ impl<J: StasisJob> JobHandle<J> {
         clock: Arc<dyn Clock>,
         in_flight: InFlightMap,
     ) -> Self {
+        Self::new_bound(job_id, None, job_store, job_attempt_store, clock, in_flight)
+    }
+
+    pub(crate) fn new_bound(
+        job_id: String,
+        expected_incarnation: Option<u64>,
+        job_store: Arc<dyn JobStore>,
+        job_attempt_store: Arc<dyn JobAttemptStore>,
+        clock: Arc<dyn Clock>,
+        in_flight: InFlightMap,
+    ) -> Self {
         Self {
             job_id,
+            expected_incarnation: expected_incarnation.filter(|inc| *inc > 0),
             job_store,
             job_attempt_store,
             clock,
@@ -159,25 +184,55 @@ impl<J: StasisJob> JobHandle<J> {
         &self.job_id
     }
 
-    /// Returns the full stored [`Job`] snapshot, if present.
+    /// Returns the native job incarnation this handle is bound to, if known.
+    pub fn incarnation(&self) -> Option<u64> {
+        self.expected_incarnation
+    }
+
+    /// Returns the full stored [`Job`] snapshot, validating contract identity,
+    /// contract version, and bound incarnation before returning it.
     pub async fn job(&self) -> Result<Option<Job>> {
-        self.job_store.get(&self.job_id).await
+        let Some(job) = self.job_store.get(&self.job_id).await? else {
+            return Ok(None);
+        };
+        validate_job_contract::<J>(&job, self.expected_incarnation)?;
+        Ok(Some(job))
     }
 
-    /// Returns the current lifecycle [`JobState`], or `Ok(None)` if the job does not exist.
+    /// Returns the current lifecycle [`JobState`], validating contract and incarnation
+    /// identity first, or `Ok(None)` if the job does not exist.
     pub async fn status(&self) -> Result<Option<JobState>> {
-        Ok(self.job_store.get(&self.job_id).await?.map(|job| job.state))
+        Ok(self.job().await?.map(|job| job.state))
     }
 
-    /// Lists recorded execution attempts for this job.
+    /// Lists recorded execution attempts for this job after validating contract and
+    /// incarnation identity. Returns an empty list if the job does not exist.
     pub async fn attempts(&self) -> Result<Vec<JobAttempt>> {
+        if self.job().await?.is_none() {
+            return Ok(Vec::new());
+        }
         self.job_attempt_store.list_by_job_id(&self.job_id).await
     }
 
-    /// Requests cancellation using the runtime's atomic cancellation path and signals
-    /// any local in-flight worker execution.
+    /// Atomically cancels the durable job only if its contract identity, version, and
+    /// bound incarnation match, then signals any local in-flight worker execution.
     pub async fn cancel(&self) -> Result<bool> {
-        let Some(canceled) = self.job_store.cancel_execution(&self.job_id).await? else {
+        // Validate full typed payload compatibility for legacy v1 handles before invoking
+        // the atomic backend fence (which validates contract name, version, and incarnation
+        // atomically inside the storage transaction).
+        if let Some(current) = self.job_store.get(&self.job_id).await? {
+            validate_job_contract::<J>(&current, self.expected_incarnation)?;
+        }
+        let Some(canceled) = self
+            .job_store
+            .cancel_execution_fenced(
+                &self.job_id,
+                J::NAME,
+                Some(J::VERSION),
+                self.expected_incarnation,
+            )
+            .await?
+        else {
             return Ok(false);
         };
         runtime_job_dx::request_cancel(&self.in_flight, &self.job_id, canceled.execution_epoch);
@@ -186,13 +241,12 @@ impl<J: StasisJob> JobHandle<J> {
 
     /// Inspects the job's current outcome and decodes `J::Output` if it succeeded.
     ///
-    /// Validates contract identity (`J::NAME` and `J::VERSION`) before decoding results
-    /// so reconstructed handles cannot misinterpret another contract's output.
+    /// Validates contract identity (`J::NAME`, `J::VERSION`) and bound incarnation
+    /// before inspecting state or decoding results.
     pub async fn result(&self) -> Result<JobOutcome<J::Output>> {
-        let Some(job) = self.job_store.get(&self.job_id).await? else {
+        let Some(job) = self.job().await? else {
             return Ok(JobOutcome::Missing);
         };
-        validate_job_contract::<J>(&job)?;
 
         match job.state {
             JobState::Enqueued | JobState::Leased | JobState::Running => {

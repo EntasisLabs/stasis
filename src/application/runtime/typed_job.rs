@@ -394,14 +394,24 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
                 "TypedEnqueueBuilder::submit requires a runtime-backed builder".into(),
             )
         })?;
-        let in_flight = in_flight.unwrap_or_else(crate::application::runtime::runtime_job_dx::new_in_flight_map);
-        Ok(crate::application::runtime::job_handle::JobHandle::new(
-            job_id,
-            job_store,
-            job_attempt_store,
-            clock,
-            in_flight,
-        ))
+        let incarnation = if let Some(admitted) = job_store.get(&job_id).await? {
+            crate::application::runtime::job_handle::validate_job_contract::<T>(&admitted, None)?;
+            (admitted.incarnation > 0).then_some(admitted.incarnation)
+        } else {
+            None
+        };
+        let in_flight =
+            in_flight.unwrap_or_else(crate::application::runtime::runtime_job_dx::new_in_flight_map);
+        Ok(
+            crate::application::runtime::job_handle::JobHandle::new_bound(
+                job_id,
+                incarnation,
+                job_store,
+                job_attempt_store,
+                clock,
+                in_flight,
+            ),
+        )
     }
 
     #[allow(clippy::type_complexity)]
