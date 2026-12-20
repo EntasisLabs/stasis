@@ -157,6 +157,24 @@ impl ConcurrentPatternPipeline {
         &self,
         request: ConcurrentPatternExecutionRequest,
     ) -> Result<ConcurrentPatternExecutionResponse> {
+        self.execute_internal(request, None).await
+    }
+
+    pub async fn execute_scoped(
+        &self,
+        request: ConcurrentPatternExecutionRequest,
+        scope: crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+    ) -> Result<ConcurrentPatternExecutionResponse> {
+        self.execute_internal(request, Some(scope)).await
+    }
+
+    async fn execute_internal(
+        &self,
+        request: ConcurrentPatternExecutionRequest,
+        scope: Option<
+            crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+        >,
+    ) -> Result<ConcurrentPatternExecutionResponse> {
         let ConcurrentPatternExecutionRequest {
             initial_user_prompt,
             trace_id,
@@ -189,6 +207,7 @@ impl ConcurrentPatternPipeline {
             let memory_writer = self.memory_writer.clone();
             let identity_memory_store = self.identity_memory_store.clone();
             let shared_inputs = shared_inputs.clone();
+            let parent_scope = scope.clone();
 
             branches_to_run.push(async move {
                 let ConcurrentPatternBranch {
@@ -279,7 +298,17 @@ impl ConcurrentPatternPipeline {
                             tool_call_mode,
                         };
 
-                        let response = tool_loop_pipeline.execute(tool_loop_request).await?;
+                        let response = match parent_scope.as_ref() {
+                            Some(scope) => {
+                                tool_loop_pipeline
+                                    .execute_scoped(
+                                        tool_loop_request,
+                                        scope.sub_scope("branch", &branch_id),
+                                    )
+                                    .await?
+                            }
+                            None => tool_loop_pipeline.execute(tool_loop_request).await?,
+                        };
 
                         let stored = store_concurrent_tool_branch_memory(
                             memory_writer.as_ref(),

@@ -276,13 +276,10 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
             policy.check(&payload, &context)?;
         }
 
-        // 3. Derive idempotency key from custom strategy or stable invocation_id.
+        // 3. Derive idempotency key from custom strategy or scoped invocation identity.
         let idempotency_key = match self.idempotency_key_fn.as_ref() {
             Some(f) => f(&payload, &context),
-            None if !context.invocation_id.is_empty() => {
-                Some(format!("tool:{}:{}", self.name, context.invocation_id))
-            }
-            None => None,
+            None => context.idempotency_key_for_tool(&self.name),
         };
 
         // 4. Construct typed submission preserving declaration defaults, overrides, and context.

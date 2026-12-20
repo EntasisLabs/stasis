@@ -126,6 +126,24 @@ impl AgentSessionPipeline {
         &self,
         request: AgentTurnExecutionRequest,
     ) -> Result<AgentTurnExecutionResponse> {
+        self.execute_turn_internal(request, None).await
+    }
+
+    pub async fn execute_turn_scoped(
+        &self,
+        request: AgentTurnExecutionRequest,
+        scope: crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+    ) -> Result<AgentTurnExecutionResponse> {
+        self.execute_turn_internal(request, Some(scope)).await
+    }
+
+    async fn execute_turn_internal(
+        &self,
+        request: AgentTurnExecutionRequest,
+        scope: Option<
+            crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+        >,
+    ) -> Result<AgentTurnExecutionResponse> {
         let AgentTurnExecutionRequest {
             identity,
             user_prompt,
@@ -149,7 +167,14 @@ impl AgentSessionPipeline {
             tool_call_mode: policy.tool_call_mode,
         };
 
-        let response = self.tool_loop_pipeline.execute(loop_request).await?;
+        let response = match scope {
+            Some(scope) => {
+                self.tool_loop_pipeline
+                    .execute_scoped(loop_request, scope)
+                    .await?
+            }
+            None => self.tool_loop_pipeline.execute(loop_request).await?,
+        };
 
         Ok(AgentTurnExecutionResponse {
             text: response.text,
@@ -270,6 +295,24 @@ impl AgentSessionCoordinator {
         &self,
         request: AgentSessionRunRequest,
     ) -> Result<AgentSessionRunResponse> {
+        self.run_session_internal(request, None).await
+    }
+
+    pub async fn run_session_scoped(
+        &self,
+        request: AgentSessionRunRequest,
+        scope: crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+    ) -> Result<AgentSessionRunResponse> {
+        self.run_session_internal(request, Some(scope)).await
+    }
+
+    async fn run_session_internal(
+        &self,
+        request: AgentSessionRunRequest,
+        scope: Option<
+            crate::application::orchestration::tool_loop_pipeline::ToolLoopExecutionScope,
+        >,
+    ) -> Result<AgentSessionRunResponse> {
         let AgentSessionRunRequest {
             thread_id,
             initial_user_prompt,
@@ -347,7 +390,15 @@ impl AgentSessionCoordinator {
                 policy: shared_inputs.policy_clone(),
             };
 
-            let turn_response = self.pipeline.execute_turn(turn_request).await?;
+            let turn_response = match scope.as_ref() {
+                Some(scope) => {
+                    let turn_label = (turn_index + 1).to_string();
+                    self.pipeline
+                        .execute_turn_scoped(turn_request, scope.sub_scope("turn", &turn_label))
+                        .await?
+                }
+                None => self.pipeline.execute_turn(turn_request).await?,
+            };
             let response_text = turn_response.text;
             let transcript_line = format!("{}: {}", selected_agent_id, response_text);
             transcript_text.push('\n');
