@@ -13,10 +13,10 @@
 Default features are empty. `cargo add stasis-rs` builds the in-memory kernel: typed jobs, workers, waits, steps, continuations, and the in-memory receive source.
 
 ```toml
-stasis-rs = { version = "0.18", features = ["full"] }
+stasis-rs = { version = "0.19", features = ["full"] }
 ```
 
-`stasis-rs = { version = "0.18", features = ["full"] }` restores the 0.16 host graph. `--no-default-features` is the same as the default, including on `wasm32`. Do not enable `native`, `full`, `surreal-native`, or `grapheme-host` on `wasm32`.
+`stasis-rs = { version = "0.19", features = ["full"] }` restores the 0.16 host graph. `--no-default-features` is the same as the default, including on `wasm32`. Do not enable `native`, `full`, `surreal-native`, or `grapheme-host` on `wasm32`.
 
 | Feature | What it adds |
 | --- | --- |

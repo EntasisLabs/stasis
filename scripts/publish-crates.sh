@@ -54,7 +54,7 @@ if [[ "$MODE" == "execute" && "${CONFIRM_PUBLISH:-}" != "yes" ]]; then
 	exit 1
 fi
 
-# 0.18.0: macros publish first. Do not republish 0.1.0, 0.17.0, or 0.17.1.
+# 0.19.0: macros publish first. Do not republish 0.1.0, 0.17.0, 0.17.1, or 0.18.0.
 publish_crate stasis-rs-macros
 publish_crate stasis-rs
 
