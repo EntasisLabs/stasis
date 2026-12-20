@@ -94,24 +94,60 @@ input type.
 Duplicate tool names fail deterministically with `StasisError::DuplicateTool`.
 Use `replace_tool` when replacement is intentional.
 
-## Tool invocation context
+## Tool invocation context and scoped identity
 
 Use `ToolContext` with `invoke_tool_with_context` (or `ToolCancellation::new()`
 for standalone cooperative cancellation, or `job_ctx.tool_context(...)` inside
 a durable job):
 
-- Carries `invocation_id`, optional `job_id`, `correlation_id`, `causation_id`,
-  `trace_id`, `deadline`, and cooperative cancellation.
+- Distinguishes three identity layers:
+  - **`execution_scope`** — the parent durable job incarnation (`job:{job_id}:inc:{incarnation}`)
+    or orchestration run scope (`ToolLoopExecutionScope`).
+  - **`invocation_id`** — a specific logical tool invocation within that scope.
+  - **`attempt`** — an individual execution attempt of that invocation.
+- Carries optional `job_id`, `correlation_id`, `causation_id`, `trace_id`,
+  `deadline`, and cooperative cancellation.
+- **`ToolContext::idempotency_key_for_tool(tool_name)`** hashes
+  `(tool_name, execution_scope, invocation_id)` using unambiguous length-prefixed
+  SHA-256 framing (`tool-inv-v1-<hex>`) and deliberately excludes `attempt` and
+  observability metadata (`trace_id`, `correlation_id`, `causation_id`).
+  - Retrying the same logical invocation (same `execution_scope` and
+    `invocation_id`, even with a higher `attempt`) produces the same key and
+    resolves to the same durable job.
+  - Independent orchestration runs, repeated fallback invocations, and reused
+    provider `call_id`s across rounds or sessions produce distinct keys and
+    distinct jobs.
+  - Direct invocations with an empty `invocation_id` return `None` (no derived
+    idempotency key), submitting as a fresh job unless an explicit
+    idempotency-key override is configured.
+- **Recovery boundaries:** Durable job executions (`ToolLoopJobHandler`,
+  `AgentTurnJobHandler`, `AgentSessionJobHandler`,
+  `ConcurrentPatternJobHandler`) bind `ToolLoopExecutionScope::from_job(job)`,
+  so retries of the same job incarnation preserve the scope. Standalone
+  in-process `ToolLoopPipeline::execute` calls allocate a fresh ephemeral scope
+  per run unless the caller supplies an explicit durable scope via
+  `execute_scoped(...)`; Stasis does not claim exactly-once execution across
+  process crashes for standalone ephemeral runs.
 - **`ToolContext` is execution metadata, not authorization.** Applications and
   middleware remain responsible for authentication, permissions, and approval
   policy.
 - Cancellation is cooperative and cannot undo external side effects that have
   already occurred.
 
+## Complete generated JSON Schemas
+
+`json_schema_for::<T>()`, `FunctionTool`, `StatefulTool`, `#[stasis_tool]`, and
+`#[derive(StasisJob)]` serialize the complete JSON Schema root document
+(`$schema`, root properties, and root-level `definitions` / `$defs`) so nested
+structs, enums, and `$ref` targets remain resolvable for MCP exporters,
+external validators, and generated clients. Provider-specific schema
+normalizations remain isolated at provider adapter boundaries.
+
 ## Exposing durable jobs as tools (`JobTool<J>`)
 
 Jobs are never exposed as tools automatically. Construct `JobTool::<J>::new(runtime)`
-for each job contract you want to expose:
+(or `JobTool::<J>::with_schemas(runtime)` when `J` and `J::Output` implement
+`JsonSchema`) for each job contract you want to expose:
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -150,8 +186,30 @@ assert_eq!(receipt["status"], "queued");
 # }).unwrap();
 ```
 
-Use `JobExecutionMode::Enqueue` (the default) whenever a job may run longer
-than a tool call or when invoking tools from inside a constrained worker pool.
+### Advertised output schemas and receipt types
+
+`JobTool<J>` derives its advertised `StasisTool::output_schema()` dynamically
+from `JobExecutionMode` so the schema matches the actual serialized response:
+
+- **`JobExecutionMode::Enqueue` (default):** serializes `JobSubmissionReceipt`
+  (`job_id`, `job_type`, `contract_version`, `status: JobReceiptStatus`) and
+  advertises the `JobSubmissionReceipt` JSON Schema.
+- **`JobExecutionMode::Wait { timeout }`:** serializes
+  `JobCompletionReceipt<J::Output>` (`job_id`, `job_type`, `contract_version`,
+  `status`, optional `output`, optional `timed_out`) and advertises the
+  `JobCompletionReceipt` JSON Schema with the job's output schema embedded
+  under `properties.output`. When the job output schema contains root
+  `definitions` / `$defs` and `$ref` pointers, `JobTool` hoists those
+  definitions into the receipt root with collision-free prefixes so every
+  `$ref` resolves cleanly.
+- Switching `.execution_mode(...)` updates the advertised output schema
+  automatically unless an explicit custom `.output_schema(value)` override was
+  set.
+
+Use `JobExecutionMode::Enqueue` whenever a job may run longer than a tool call
+or when invoking tools from inside a constrained worker pool.
 `JobExecutionMode::Wait { timeout }` is intended only for short-running jobs;
 if `timeout` expires, `JobTool` returns `"timed_out": true` along with `job_id`
-and leaves the durable job running.
+and leaves the durable job running. Failed or cancelled jobs return through the
+tool error channel (`Err(StasisError)`).
+
