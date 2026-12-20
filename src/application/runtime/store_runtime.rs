@@ -584,6 +584,41 @@ where
             self.trace_ids.clone(),
             Arc::new(self.job_store.clone()),
         )
+        .with_handle_stores(
+            Arc::new(self.job_attempt_store.clone()),
+            self.in_flight.clone(),
+        )
+    }
+
+    /// Reconstructs a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle)
+    /// for an existing job ID. Contract identity is validated before decoding results.
+    pub fn job_handle<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> crate::application::runtime::job_handle::JobHandle<T> {
+        crate::application::runtime::job_handle::JobHandle::new(
+            job_id.into(),
+            Arc::new(self.job_store.clone()),
+            Arc::new(self.job_attempt_store.clone()),
+            self.clock.clone(),
+            self.in_flight.clone(),
+        )
+    }
+
+    /// Loads an existing job, validates that it exists and matches `(T::NAME, T::VERSION)`,
+    /// and returns a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle).
+    pub async fn attach_job<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> Result<crate::application::runtime::job_handle::JobHandle<T>> {
+        let job_id = job_id.into();
+        let job = self
+            .job_store
+            .get(&job_id)
+            .await?
+            .ok_or_else(|| StasisError::PortFailure(format!("job not found: {job_id}")))?;
+        crate::application::runtime::job_handle::validate_job_contract::<T>(&job)?;
+        Ok(self.job_handle(job_id))
     }
 
     pub fn continue_with<C: StasisJob>(

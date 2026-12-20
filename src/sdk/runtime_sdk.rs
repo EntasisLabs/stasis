@@ -248,6 +248,40 @@ impl RuntimeSdk {
         }
     }
 
+    /// Reconstructs a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle)
+    /// for an existing job ID.
+    ///
+    /// Contract identity (`T::NAME` and `T::VERSION`) is validated before decoding results.
+    pub fn job_handle<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> crate::application::runtime::job_handle::JobHandle<T> {
+        let job_id = job_id.into();
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.job_handle(job_id),
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.job_handle(job_id),
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.job_handle(job_id),
+        }
+    }
+
+    /// Loads an existing job and eagerly validates its contract identity (`T::NAME` and
+    /// `T::VERSION`) before returning a typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle).
+    pub async fn attach_job<T: StasisJob>(
+        &self,
+        job_id: impl Into<String>,
+    ) -> Result<crate::application::runtime::job_handle::JobHandle<T>> {
+        let job_id = job_id.into();
+        match &self.runtime {
+            RuntimeComposition::InMemory(rt) => rt.attach_job(job_id).await,
+            #[cfg(feature = "surreal")]
+            RuntimeComposition::Surreal(rt) => rt.attach_job(job_id).await,
+            #[cfg(feature = "sqlite")]
+            RuntimeComposition::Sqlite(rt) => rt.attach_job(job_id).await,
+        }
+    }
+
     /// Accepts a canonical inbound document from a webhook, TCP line, Kafka record, or queue delivery.
     ///
     /// The listener owns the socket or consumer. Duplicate `idempotency_key` values return the original job.

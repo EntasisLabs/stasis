@@ -248,6 +248,8 @@ pub struct TypedEnqueueBuilder<T> {
     id_generator: Arc<dyn IdGenerator>,
     trace_ids: Arc<W3cTraceIds>,
     job_store: Arc<dyn JobStore>,
+    job_attempt_store: Option<Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>>,
+    in_flight: Option<crate::application::runtime::runtime_job_dx::InFlightMap>,
 }
 
 impl<T: StasisJob> TypedEnqueueBuilder<T> {
@@ -276,7 +278,19 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
             id_generator,
             trace_ids,
             job_store,
+            job_attempt_store: None,
+            in_flight: None,
         }
+    }
+
+    pub(crate) fn with_handle_stores(
+        mut self,
+        job_attempt_store: Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>,
+        in_flight: crate::application::runtime::runtime_job_dx::InFlightMap,
+    ) -> Self {
+        self.job_attempt_store = Some(job_attempt_store);
+        self.in_flight = Some(in_flight);
+        self
     }
 
     /// Assigns an explicit durable job ID rather than allocating one during submission.
@@ -364,7 +378,42 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         self
     }
 
+    /// Admits the typed job and returns its canonical durable job ID.
     pub async fn send(self) -> Result<String> {
+        let (job_id, _, _, _, _) = self.admit_inner().await?;
+        Ok(job_id)
+    }
+
+    /// Admits the typed job through the same path as [`Self::send`] and returns a
+    /// typed [`JobHandle<T>`](crate::application::runtime::job_handle::JobHandle) for
+    /// inspecting status, decoding typed results, waiting, or cancelling.
+    pub async fn submit(self) -> Result<crate::application::runtime::job_handle::JobHandle<T>> {
+        let (job_id, job_store, job_attempt_store, clock, in_flight) = self.admit_inner().await?;
+        let job_attempt_store = job_attempt_store.ok_or_else(|| {
+            StasisError::PortFailure(
+                "TypedEnqueueBuilder::submit requires a runtime-backed builder".into(),
+            )
+        })?;
+        let in_flight = in_flight.unwrap_or_else(crate::application::runtime::runtime_job_dx::new_in_flight_map);
+        Ok(crate::application::runtime::job_handle::JobHandle::new(
+            job_id,
+            job_store,
+            job_attempt_store,
+            clock,
+            in_flight,
+        ))
+    }
+
+    #[allow(clippy::type_complexity)]
+    async fn admit_inner(
+        self,
+    ) -> Result<(
+        String,
+        Arc<dyn JobStore>,
+        Option<Arc<dyn crate::ports::outbound::runtime::job_attempt_store::JobAttemptStore>>,
+        Arc<dyn Clock>,
+        Option<crate::application::runtime::runtime_job_dx::InFlightMap>,
+    )> {
         let payload_ref = encode_typed_payload(&self.payload)?;
         let (id, explicit_id) = match self.job_id {
             Some(id) => {
@@ -410,6 +459,13 @@ impl<T: StasisJob> TypedEnqueueBuilder<T> {
         .into_job();
         let submission =
             crate::domain::runtime::job::JobSubmission::new(job, explicit_id, explicit_key);
-        self.job_store.submit_job(submission).await
+        let admitted_id = self.job_store.submit_job(submission).await?;
+        Ok((
+            admitted_id,
+            self.job_store,
+            self.job_attempt_store,
+            self.clock,
+            self.in_flight,
+        ))
     }
 }

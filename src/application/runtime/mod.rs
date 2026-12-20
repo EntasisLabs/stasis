@@ -29,6 +29,7 @@ pub mod in_memory_runtime;
 pub mod inbound_trigger;
 pub mod job_context;
 pub mod job_continuation;
+pub mod job_handle;
 pub mod job_handler;
 pub mod job_lifecycle;
 pub mod job_registry;

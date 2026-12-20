@@ -148,6 +148,7 @@ pub mod runtime_prelude {
     pub use crate::application::runtime::job_continuation::{
         ContinuationBuilder, ContinuationReceipt,
     };
+    pub use crate::application::runtime::job_handle::{JobHandle, JobOutcome, JobWaitOutcome};
     pub use crate::application::runtime::job_lifecycle::{JobLifecycleEvent, StaleRecoverReport};
     pub use crate::application::runtime::job_registry::JobRegistryView;
     pub use crate::application::runtime::receive::{InMemoryIngress, Transport};
@@ -319,6 +320,7 @@ pub mod tool_prelude {
     pub use crate::application::orchestration::tools::{
         DynamicTool, FunctionTool, IntoToolError, StatefulTool,
     };
+    pub use crate::sdk::job_tool::{JobExecutionMode, JobTool, JobToolAdmissionPolicy};
     pub use stasis_macros::stasis_tool;
 }
 
