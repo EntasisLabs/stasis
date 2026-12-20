@@ -14,6 +14,7 @@ use crate::domain::runtime::typed_contract::StasisEvent;
 use crate::ports::outbound::runtime::clock::Clock;
 use crate::ports::outbound::runtime::durable_wait_store::DurableWaitStore;
 use crate::ports::outbound::runtime::job_store::JobStore;
+use crate::workload_cache::WorkloadCache;
 
 /// Save Running, then accept only the exact grant produced by that CAS.
 /// A successor (even the same owner) is never execution authority for this call.
@@ -106,6 +107,17 @@ pub async fn execute_handler(
     services: JobContextServices,
     in_flight: &InFlightMap,
 ) -> Result<(JobExecutionOutcome, InFlightGuard)> {
+    execute_handler_with_cache(handler, job, worker_id, services, in_flight, None).await
+}
+
+pub(crate) async fn execute_handler_with_cache(
+    handler: Option<Arc<dyn JobHandler>>,
+    job: &Job,
+    worker_id: &str,
+    services: JobContextServices,
+    in_flight: &InFlightMap,
+    cache: Option<WorkloadCache>,
+) -> Result<(JobExecutionOutcome, InFlightGuard)> {
     let Some(handler) = handler else {
         let (_rx, guard) = begin_in_flight(
             in_flight,
@@ -130,7 +142,8 @@ pub async fn execute_handler(
         rx,
         services,
         crate::application::runtime::job_lifecycle::DEFAULT_JOB_LEASE_SECONDS,
-    );
+    )
+    .with_workload_cache(cache);
     let keeper = LeaseKeeper::start(ctx.clone());
     let outcome = match handler.execute_with_context(job, ctx).await {
         Ok(outcome) => outcome,

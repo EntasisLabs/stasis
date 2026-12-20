@@ -1,6 +1,16 @@
 # Supply-chain policy for the workspace. BUSL-1.1 stays off this list and is
-# allowed only by the per-crate SurrealDB exceptions below. No advisory ignore
-# and no source allow-list.
+# allowed only by the per-crate SurrealDB exceptions below. Advisory ignores
+# are limited strictly to owner-approved temporary exceptions with no
+# compatible upstream release; no source allow-list.
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "Temporary: rsa 0.9.10 is pulled unconditionally by surrealdb-core/surrealdb-expr 4.1.0 via jsonwebtoken 11.1.0 (still unchanged in surrealdb 4.1.2). Remove once SurrealDB upgrades to jsonwebtoken 12 / rsa >=0.10." },
+    { id = "RUSTSEC-2026-0387", reason = "Temporary: crypto-bigint 0.5.5 is pulled by surrealdb 4.1.0 -> jsonwebtoken 11.1.0 -> p256/p384 -> elliptic-curve 0.13 (still unchanged in surrealdb 4.1.2). Remove once SurrealDB upgrades to jsonwebtoken 12 / crypto-bigint >=0.7.6." },
+    { id = "RUSTSEC-2026-0620", reason = "Temporary: curve25519-dalek 4.1.3 is pulled by surrealdb 4.1.0 -> jsonwebtoken 11.1.0 -> ed25519-dalek 2.2 (AVX-512 backend only; still unchanged in surrealdb 4.1.2). Remove once SurrealDB upgrades to jsonwebtoken 12 / curve25519-dalek >=5.1." },
+    { id = "RUSTSEC-2026-0543", reason = "Temporary: chrono 0.4 is unmaintained with no drop-in upgrade and is used across stasis-rs public APIs and transitive deps (surrealdb, locus, polars). Track migration to jiff separately." },
+    { id = "RUSTSEC-2026-0555", reason = "Temporary: chrono-tz 0.10 is unmaintained with no drop-in upgrade and is used for cron timezone scheduling and polars. Track migration to jiff separately." },
+]
 
 [licenses]
 allow = [

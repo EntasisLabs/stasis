@@ -1,13 +1,15 @@
 //! Single-threaded scheduler. One seed picks which runnable task is polled.
 //!
-//! A task stays runnable across a [`coop_yield`]: the yield returns `Pending`
+//! A task stays runnable across a [`task_seam::coop_yield`]: the yield returns `Pending`
 //! and the next poll is whichever task the seed selects, so a handler can sit
 //! mid-flight while another worker, a cancel, or a recover runs. Timers park
-//! until the sim clock passes their deadline and something calls [`Exec::wake`].
+//! until the sim clock passes their deadline and something calls [`Exec::wake_timers`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
@@ -39,10 +41,7 @@ pub fn mode_for(seed: u64) -> Mode {
 struct Task {
     name: String,
     fut: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    done: bool,
-    runnable: bool,
-    needs_resume: bool,
-    saw_other: bool,
+    resume_at: Option<u64>,
     poked: bool,
     priority: u64,
 }
@@ -54,13 +53,31 @@ struct Inner {
     tape_i: usize,
     choices: Vec<u64>,
     trace: Vec<String>,
-    tasks: Vec<Task>,
-    inbox: Vec<Task>,
-    polling: bool,
+    // Monotonic IDs preserve insertion order for equal names, even after removal.
+    tasks: BTreeMap<u64, Task>,
+    runnable: BTreeSet<(String, u64)>,
+    next_id: u64,
+    peak_tasks: usize,
     yielding: bool,
     preempted: bool,
-    polls: u32,
-    timers: Vec<Waker>,
+    polls: u64,
+    budget: NonZeroU64,
+    timers: BTreeMap<u64, Waker>,
+    next_timer: u64,
+    peak_timers: usize,
+    parked: Vec<Waker>,
+}
+
+/// Safe cumulative default, across all drives and clock advances.
+pub const DEFAULT_POLL_BUDGET: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecStats {
+    pub polls: u64,
+    pub live_tasks: usize,
+    pub peak_tasks: usize,
+    pub timers: usize,
+    pub peak_timers: usize,
 }
 
 #[derive(Clone)]
@@ -71,14 +88,40 @@ pub struct Exec {
 
 impl Exec {
     pub fn new(seed: u64, mode: Mode, clock: Arc<SimClock>) -> Self {
-        Self::with_tape(seed, mode, clock, None)
+        Self::with_budget(seed, mode, clock, DEFAULT_POLL_BUDGET)
     }
 
+    /// Replay recorded choices against the sorted runnable set. A short tape
+    /// defaults to choice zero; out-of-range entries are reduced modulo the
+    /// runnable count (intentional for shrinking). Compare choices and traces
+    /// for exact replay; this is not strict validation of changed scenarios.
     pub fn replay(seed: u64, mode: Mode, clock: Arc<SimClock>, tape: Vec<u64>) -> Self {
-        Self::with_tape(seed, mode, clock, Some(tape))
+        Self::replay_with_budget(seed, mode, clock, tape, DEFAULT_POLL_BUDGET)
     }
 
-    fn with_tape(seed: u64, mode: Mode, clock: Arc<SimClock>, tape: Option<Vec<u64>>) -> Self {
+    /// Explicit finite total poll budget; reaching it with work remaining is an error.
+    pub fn with_budget(seed: u64, mode: Mode, clock: Arc<SimClock>, budget: NonZeroU64) -> Self {
+        Self::with_tape(seed, mode, clock, None, budget)
+    }
+
+    /// Replay with the same cumulative poll bound as a seeded run.
+    pub fn replay_with_budget(
+        seed: u64,
+        mode: Mode,
+        clock: Arc<SimClock>,
+        tape: Vec<u64>,
+        budget: NonZeroU64,
+    ) -> Self {
+        Self::with_tape(seed, mode, clock, Some(tape), budget)
+    }
+
+    fn with_tape(
+        seed: u64,
+        mode: Mode,
+        clock: Arc<SimClock>,
+        tape: Option<Vec<u64>>,
+        budget: NonZeroU64,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 rng: Rng(split(seed, "sched")),
@@ -87,13 +130,18 @@ impl Exec {
                 tape_i: 0,
                 choices: Vec::new(),
                 trace: Vec::new(),
-                tasks: Vec::new(),
-                inbox: Vec::new(),
-                polling: false,
+                tasks: BTreeMap::new(),
+                runnable: BTreeSet::new(),
+                next_id: 0,
+                peak_tasks: 0,
                 yielding: false,
                 preempted: false,
                 polls: 0,
-                timers: Vec::new(),
+                budget,
+                timers: BTreeMap::new(),
+                next_timer: 0,
+                peak_timers: 0,
+                parked: Vec::new(),
             })),
             clock,
         }
@@ -116,18 +164,15 @@ impl Exec {
         let task = Task {
             name,
             fut: Some(fut),
-            done: false,
-            runnable: true,
-            needs_resume: false,
-            saw_other: false,
+            resume_at: None,
             poked: false,
             priority,
         };
-        if inner.polling {
-            inner.inbox.push(task);
-        } else {
-            inner.tasks.push(task);
-        }
+        let id = inner.next_id;
+        inner.next_id = id.checked_add(1).expect("task ID overflow");
+        inner.runnable.insert((task.name.clone(), id));
+        inner.tasks.insert(id, task);
+        inner.peak_tasks = inner.peak_tasks.max(inner.tasks.len());
     }
 
     pub fn log(&self, line: impl Into<String>) {
@@ -149,58 +194,72 @@ impl Exec {
     pub fn wake_timers(&self) {
         let timers = {
             let mut inner = self.inner.lock().expect("sched");
-            std::mem::take(&mut inner.timers)
+            let timers = std::mem::take(&mut inner.timers);
+            let parked = std::mem::take(&mut inner.parked);
+            timers.into_values().chain(parked)
         };
         for waker in timers {
             waker.wake();
         }
     }
 
+    /// Drive runnable tasks with Stasis' cooperative hooks installed only for
+    /// this synchronous call. Call from one thread, outside simulated tasks.
+    /// Idle can mean parked, not completed; inspect [`Self::pending_tasks`].
+    pub fn drive(&self) -> Result<(), String> {
+        let _guard = task_seam::install(Arc::new(self.clone()));
+        self.run_until_idle()
+    }
+
+    /// Advance the shared virtual clock and wake parked timers before driving.
+    /// No real time elapses and no tasks are polled by this call.
+    pub fn advance(&self, secs: i64) {
+        self.clock.advance(secs);
+        self.wake_timers();
+    }
+
+    /// Number of unfinished tasks, including tasks waiting on timers or other tasks.
+    pub fn pending_tasks(&self) -> usize {
+        self.stats().live_tasks
+    }
+
+    pub fn stats(&self) -> ExecStats {
+        let inner = self.inner.lock().expect("sched");
+        ExecStats {
+            polls: inner.polls,
+            live_tasks: inner.tasks.len(),
+            peak_tasks: inner.peak_tasks,
+            timers: inner.timers.len() + inner.parked.len(),
+            peak_timers: inner.peak_timers,
+        }
+    }
+
+    /// Poll runnable tasks. Low-level callers must install the seam themselves.
     pub fn run_until_idle(&self) -> Result<(), String> {
-        const CAP: u32 = 100_000;
         loop {
-            self.flush();
-            let Some(id) = self.pick() else {
+            let Some(id) = self.pick()? else {
                 return Ok(());
             };
             self.poll_one(id)?;
-            let polls = self.inner.lock().expect("sched").polls;
-            if polls > CAP {
-                return Err(format!(
-                    "scheduler exceeded {CAP} polls\n{}",
-                    self.trace().join("\n")
-                ));
-            }
         }
     }
 
-    fn flush(&self) {
+    fn pick(&self) -> Result<Option<u64>, String> {
         let mut inner = self.inner.lock().expect("sched");
-        let inbox = std::mem::take(&mut inner.inbox);
-        inner.tasks.extend(inbox);
-    }
-
-    fn pick(&self) -> Option<usize> {
-        let mut inner = self.inner.lock().expect("sched");
-        let mut ids: Vec<usize> = inner
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, task)| task.runnable && !task.done && task.fut.is_some())
-            .map(|(index, _)| index)
-            .collect();
-        if ids.is_empty() {
-            return None;
+        if inner.runnable.is_empty() {
+            return Ok(None);
         }
-        ids.sort_by(|&left, &right| {
-            inner.tasks[left]
-                .name
-                .cmp(&inner.tasks[right].name)
-                .then(left.cmp(&right))
-        });
-        let choice = if let Some(tape) = inner.tape.clone() {
-            if inner.tape_i < tape.len() {
-                let choice = tape[inner.tape_i];
+        if inner.polls == inner.budget.get() {
+            return Err(format!(
+                "scheduler exceeded {} polls ({} live tasks)\n{}",
+                inner.budget,
+                inner.tasks.len(),
+                inner.trace.join("\n")
+            ));
+        }
+        let ids: Vec<u64> = inner.runnable.iter().map(|(_, id)| *id).collect();
+        let choice = if let Some(tape) = &inner.tape {
+            if let Some(&choice) = tape.get(inner.tape_i) {
                 inner.tape_i += 1;
                 choice
             } else {
@@ -214,47 +273,29 @@ impl Exec {
             }
         };
         inner.choices.push(choice);
-        Some(ids[(choice as usize) % ids.len()])
+        Ok(Some(ids[(choice as usize) % ids.len()]))
     }
 
-    fn poll_one(&self, id: usize) -> Result<(), String> {
+    fn poll_one(&self, id: u64) -> Result<(), String> {
         let (name, mut fut) = {
             let mut inner = self.inner.lock().expect("sched");
-            for (index, task) in inner.tasks.iter_mut().enumerate() {
-                if index != id && task.needs_resume {
-                    task.saw_other = true;
-                }
-            }
-            let (resume, saw) = inner
-                .tasks
-                .get(id)
-                .map(|task| (task.needs_resume, task.saw_other))
-                .ok_or_else(|| format!("scheduler missing task {id}"))?;
-            if resume && saw {
+            let task = inner.tasks.get(&id).expect("scheduler task");
+            let name = task.name.clone();
+            if task.resume_at.is_some_and(|at| at != inner.polls) {
                 inner.preempted = true;
             }
-            {
-                let task = inner
-                    .tasks
-                    .get_mut(id)
-                    .ok_or_else(|| format!("scheduler missing task {id}"))?;
-                task.needs_resume = false;
-                task.saw_other = false;
-                task.poked = false;
-            }
-            let name = inner.tasks[id].name.clone();
-            let fut = inner.tasks[id]
-                .fut
-                .take()
-                .ok_or_else(|| format!("scheduler polled finished task {name}"))?;
+            inner.runnable.remove(&(name.clone(), id));
+            let task = inner.tasks.get_mut(&id).expect("scheduler task");
+            task.resume_at = None;
+            task.poked = false;
+            let fut = task.fut.take().expect("scheduler future");
             inner.yielding = false;
-            inner.polling = true;
-            inner.polls = inner.polls.saturating_add(1);
+            inner.polls += 1;
             inner.trace.push(format!("poll {name}"));
             (name, fut)
         };
         let waker = Waker::from(Arc::new(TaskWake {
-            inner: self.inner.clone(),
+            inner: Arc::downgrade(&self.inner),
             id,
         }));
         let mut cx = Context::from_waker(&waker);
@@ -262,85 +303,113 @@ impl Exec {
         let mut fut = Some(fut);
         {
             let mut inner = self.inner.lock().expect("sched");
-            inner.polling = false;
             let yielding = inner.yielding;
-            let poked = inner.tasks[id].poked;
-            let task = &mut inner.tasks[id];
+            let polls = inner.polls;
+            let task = inner.tasks.get_mut(&id).expect("scheduler task");
             match polled {
                 Poll::Ready(()) => {
-                    task.done = true;
-                    task.runnable = false;
-                    task.needs_resume = false;
-                }
-                Poll::Pending if yielding => {
-                    task.fut = fut.take();
-                    task.runnable = true;
-                    task.needs_resume = true;
-                }
-                Poll::Pending if poked => {
-                    task.fut = fut.take();
-                    task.runnable = true;
-                    task.poked = false;
+                    inner.tasks.remove(&id);
+                    inner.runnable.remove(&(name, id));
                 }
                 Poll::Pending => {
                     task.fut = fut.take();
-                    task.runnable = false;
+                    if yielding {
+                        task.resume_at = Some(polls);
+                    }
+                    if yielding || task.poked {
+                        inner.runnable.insert((name, id));
+                    }
                 }
             }
         }
-        // Drop outside the scheduler lock. The drop can wake another task,
-        // and that waker locks the scheduler.
+        // Future destructors may wake another task or unregister a timer.
         drop(fut);
-        let mut inner = self.inner.lock().expect("sched");
-        let _ = name;
-        let inbox = std::mem::take(&mut inner.inbox);
-        inner.tasks.extend(inbox);
         Ok(())
     }
 }
 
-fn switch_index(tasks: &[Task], ids: &[usize]) -> u64 {
-    let waiting = ids.iter().any(|&index| tasks[index].needs_resume);
-    if waiting && let Some(pos) = ids.iter().position(|&index| !tasks[index].needs_resume) {
+fn switch_index(tasks: &BTreeMap<u64, Task>, ids: &[u64]) -> u64 {
+    let waiting = ids.iter().any(|&index| tasks[&index].resume_at.is_some());
+    if waiting
+        && let Some(pos) = ids
+            .iter()
+            .position(|&index| tasks[&index].resume_at.is_none())
+    {
         return pos as u64;
     }
     0
 }
 
-fn pct_index(inner: &mut Inner, ids: &[usize]) -> u64 {
+fn pct_index(inner: &mut Inner, ids: &[u64]) -> u64 {
     let width = (ids.len() as u64).max(1);
     if inner.rng.below(width) == 0 {
         let pos = inner.rng.below(width) as usize;
         let index = ids[pos];
         let next = inner.rng.next();
-        inner.tasks[index].priority = next;
+        inner.tasks.get_mut(&index).unwrap().priority = next;
     }
     let (best, _) = ids
         .iter()
         .enumerate()
-        .max_by_key(|(pos, index)| (inner.tasks[**index].priority, std::cmp::Reverse(*pos)))
+        .max_by_key(|(pos, index)| (inner.tasks[*index].priority, std::cmp::Reverse(*pos)))
         .expect("runnable set");
     best as u64
 }
 
 struct TaskWake {
-    inner: Arc<Mutex<Inner>>,
-    id: usize,
+    inner: Weak<Mutex<Inner>>,
+    id: u64,
 }
 
 impl Wake for TaskWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
-
     fn wake_by_ref(self: &Arc<Self>) {
-        let mut inner = self.inner.lock().expect("sched");
-        if let Some(task) = inner.tasks.get_mut(self.id) {
-            if task.done {
-                return;
-            }
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let mut inner = inner.lock().expect("sched");
+        if let Some(task) = inner.tasks.get_mut(&self.id) {
             task.poked = true;
-            task.runnable = true;
+            let name = task.name.clone();
+            inner.runnable.insert((name, self.id));
+        }
+    }
+}
+
+// Each sleep owns exactly one registration, removed on completion or cancellation.
+// Waking still follows the existing clock-advance semantics (all parked timers).
+struct Sleep {
+    inner: Weak<Mutex<Inner>>,
+    clock: Arc<SimClock>,
+    deadline: chrono::DateTime<chrono::Utc>,
+    id: Option<u64>,
+}
+impl Future for Sleep {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.clock.now() >= self.deadline {
+            return Poll::Ready(());
+        }
+        let inner = self.inner.upgrade().expect("scheduler alive during poll");
+        let mut inner = inner.lock().expect("sched");
+        let id = *self.id.get_or_insert_with(|| {
+            let id = inner.next_timer;
+            inner.next_timer = id.checked_add(1).expect("timer ID overflow");
+            id
+        });
+        inner.timers.insert(id, cx.waker().clone());
+        inner.peak_timers = inner
+            .peak_timers
+            .max(inner.timers.len() + inner.parked.len());
+        Poll::Pending
+    }
+}
+impl Drop for Sleep {
+    fn drop(&mut self) {
+        if let (Some(inner), Some(id)) = (self.inner.upgrade(), self.id) {
+            inner.lock().expect("sched").timers.remove(&id);
         }
     }
 }
@@ -355,7 +424,13 @@ impl SeamHook for Exec {
     }
 
     fn park_timer(&self, waker: Waker) {
-        self.inner.lock().expect("sched").timers.push(waker);
+        let mut inner = self.inner.lock().expect("sched");
+        if !inner.parked.iter().any(|w| w.will_wake(&waker)) {
+            inner.parked.push(waker);
+        }
+        inner.peak_timers = inner
+            .peak_timers
+            .max(inner.timers.len() + inner.parked.len());
     }
 
     fn wake(&self) {
@@ -364,17 +439,11 @@ impl SeamHook for Exec {
 
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let deadline = self.clock.now() + chrono::Duration::seconds(duration_secs(duration));
-        let clock = self.clock.clone();
-        let inner = self.inner.clone();
-        Box::pin(async move {
-            std::future::poll_fn(|cx| {
-                if clock.now() >= deadline {
-                    return Poll::Ready(());
-                }
-                inner.lock().expect("sched").timers.push(cx.waker().clone());
-                Poll::Pending
-            })
-            .await;
+        Box::pin(Sleep {
+            inner: Arc::downgrade(&self.inner),
+            clock: self.clock.clone(),
+            deadline,
+            id: None,
         })
     }
 
@@ -441,6 +510,112 @@ mod tests {
     async fn yield_task(hits: Arc<AtomicUsize>) {
         task_seam::coop_yield().await;
         hits.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn cumulative_budget_is_exact_and_cannot_be_reset_by_driving() {
+        let exec = Exec::with_budget(
+            1,
+            Mode::Uniform,
+            SimClock::new(),
+            NonZeroU64::new(2).unwrap(),
+        );
+        exec.spawn("one", async {});
+        exec.drive().unwrap();
+        exec.spawn("two", async {});
+        exec.drive().unwrap();
+        exec.spawn("three", async {});
+        for _ in 0..2 {
+            assert!(
+                exec.drive()
+                    .unwrap_err()
+                    .starts_with("scheduler exceeded 2 polls")
+            );
+            assert_eq!(exec.stats().polls, 2);
+            assert_eq!(exec.choices().len(), 2);
+        }
+        assert_eq!(exec.pending_tasks(), 1);
+    }
+
+    #[test]
+    fn scale_reclaims_tasks_and_replays_over_default_budget() {
+        const COUNT: usize = 50_001;
+        let run = |tape: Option<Vec<u64>>| {
+            let budget = NonZeroU64::new(2 * COUNT as u64).unwrap();
+            let exec = match tape {
+                Some(tape) => {
+                    Exec::replay_with_budget(9, Mode::Uniform, SimClock::new(), tape, budget)
+                }
+                None => Exec::with_budget(9, Mode::Uniform, SimClock::new(), budget),
+            };
+            let hits = Arc::new(AtomicUsize::new(0));
+            for _ in 0..COUNT {
+                exec.spawn("same", yield_task(hits.clone()));
+                exec.drive().unwrap();
+                assert_eq!(exec.pending_tasks(), 0);
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), COUNT);
+            assert_eq!(exec.stats().polls, budget.get());
+            assert_eq!(exec.stats().peak_tasks, 1);
+            (exec.choices(), exec.trace())
+        };
+        let a = run(None);
+        assert_eq!(a, run(Some(a.0.clone())));
+        assert_eq!(DEFAULT_POLL_BUDGET.get(), 100_000);
+    }
+
+    #[test]
+    fn stale_wake_cannot_wake_later_task_with_same_name() {
+        let exec = Exec::new(1, Mode::Uniform, SimClock::new());
+        let saved = Arc::new(Mutex::new(None::<Waker>));
+        let capture = saved.clone();
+        exec.spawn(
+            "same",
+            std::future::poll_fn(move |cx| {
+                *capture.lock().unwrap() = Some(cx.waker().clone());
+                Poll::Ready(())
+            }),
+        );
+        exec.drive().unwrap();
+        exec.spawn("same", std::future::pending());
+        exec.drive().unwrap();
+        saved.lock().unwrap().take().unwrap().wake();
+        exec.drive().unwrap();
+        assert_eq!(exec.stats().polls, 2);
+        assert_eq!(exec.pending_tasks(), 1);
+    }
+
+    #[test]
+    fn detached_timers_drain_and_cancel_without_stale_registrations() {
+        let exec = Exec::new(5, Mode::Uniform, SimClock::new());
+        for _ in 0..100 {
+            exec.spawn("parent", async {
+                assert!(task_seam::spawn_detached("timer", async {
+                    task_seam::sleep(Duration::from_secs(10)).await;
+                }));
+            });
+            exec.drive().unwrap();
+        }
+        assert_eq!(exec.stats().timers, 100);
+        exec.advance(1);
+        exec.drive().unwrap();
+        assert_eq!(exec.stats().timers, 100);
+        exec.advance(9);
+        exec.drive().unwrap();
+        assert_eq!(exec.stats().timers, 0);
+        assert_eq!(exec.pending_tasks(), 0);
+        exec.spawn("cancel", async {
+            let mut sleep = Box::pin(task_seam::sleep(Duration::from_secs(100)));
+            std::future::poll_fn(|cx| {
+                assert!(sleep.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(sleep);
+        });
+        exec.drive().unwrap();
+        assert_eq!(exec.stats().timers, 0);
+        assert_eq!(exec.pending_tasks(), 0);
     }
 
     #[test]

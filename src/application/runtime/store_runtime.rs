@@ -107,6 +107,7 @@ use crate::ports::outbound::runtime::{
     durable_wait_store::DurableWaitStore, inbound_trigger_store::InboundTriggerStore,
     job_continuation_store::JobContinuationStore,
 };
+use crate::workload_cache::WorkloadCache;
 /// Store parameters: job, recurring, outbox, attempt, wait, continuation, inbound, lease.
 #[derive(Clone)]
 pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
@@ -132,6 +133,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     app_services: Arc<crate::application::runtime::service_map::ServiceMap>,
     inbox: Arc<crate::application::runtime::receive::InboxSources>,
     poison: Arc<dyn crate::ports::outbound::runtime::poison_store::PoisonRecordStore>,
+    workload_cache: Option<WorkloadCache>,
 }
 
 impl<J, R, O, A, W, Cn, I, L> StoreRuntime<J, R, O, A, W, Cn, I, L>
@@ -185,6 +187,7 @@ where
             retention_policy: Arc::new(RwLock::new(RetentionPolicy::default())),
             in_flight: runtime_job_dx::new_in_flight_map(),
             lifecycle_delivery: Arc::new(tokio::sync::Mutex::new(())),
+            workload_cache: None,
             app_services: Arc::new(crate::application::runtime::service_map::ServiceMap::new()),
             inbox: Arc::new(crate::application::runtime::receive::InboxSources::default()),
             poison: Arc::new(
@@ -360,6 +363,16 @@ where
             placement: meta.placement.clone(),
         };
         self.accept_inbound_trigger(trigger).await
+    }
+
+    /// Attach a workload cache to this runtime handle. Later clones share it.
+    pub fn set_workload_cache(&mut self, cache: WorkloadCache) {
+        self.workload_cache = Some(cache);
+    }
+
+    /// The cache shared by this runtime's handler contexts, if configured.
+    pub fn workload_cache(&self) -> Option<&WorkloadCache> {
+        self.workload_cache.as_ref()
     }
 
     pub fn replace_telemetry(
@@ -1100,12 +1113,13 @@ where
         );
 
         let outcome = {
-            let (outcome, _guard) = runtime_job_dx::execute_handler(
+            let (outcome, _guard) = runtime_job_dx::execute_handler_with_cache(
                 handler,
                 &job,
                 worker_id,
                 self.job_context_services(),
                 &self.in_flight,
+                self.workload_cache.clone(),
             )
             .await?;
             outcome

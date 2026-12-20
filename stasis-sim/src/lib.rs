@@ -32,7 +32,6 @@ use stasis::application::runtime::sqlite_runtime::SqliteRuntime;
 use stasis::application::runtime::store_runtime::StoreRuntime;
 use stasis::domain::runtime::job::JobState;
 use stasis::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
-use stasis::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
 use stasis::infrastructure::runtime::noop_runtime_metrics::NoopRuntimeMetrics;
 use stasis::infrastructure::sqlite::executor_attempt_store::ExecutorJobAttemptStore;
 use stasis::infrastructure::sqlite::executor_inbound_store::ExecutorInboundTriggerStore;
@@ -52,18 +51,25 @@ use stasis::ports::outbound::runtime::id_generator::IdGenerator;
 use stasis::ports::outbound::runtime::job_store::JobStore;
 use stasis::ports::outbound::runtime::recurring_store::RecurringStore;
 
-pub use faults::FaultPlan;
-use faults::{Host, SqlFaultControl};
+// App-level simulation controls; all remain in this unpublished dev crate.
+pub use clock::SimClock;
+pub use exec::{DEFAULT_POLL_BUDGET, Exec, ExecStats, Mode, mode_for};
+use faults::Host;
+pub use faults::{ClockFault, CrashKind, FaultPlan, SqlFaultControl};
 pub use interleave::shrink_overlap_plant;
+pub use publish::{LossyPublisher, PublishLog};
+pub use rng::{Rng, hash_key, split};
+pub use run::trace_hash;
 pub use run::{ChargeReport, Outcome};
 pub use script::SimConfig;
+pub use script::{Op, script};
+pub use shrink::{ddmin, ddmin_async};
+pub use sql_fault::FaultySqlExecutor;
+pub use stasis::infrastructure::runtime::atomic_id_generator::AtomicIdGenerator;
+pub use stasis::infrastructure::sqlite::SqlFault;
 
-use crate::exec::mode_for;
 use crate::oracles::PlantedBug;
-use sql_fault::FaultySqlExecutor;
-
-use clock::SimClock;
-use run::{run_backend, run_charge, trace_hash};
+use run::{run_backend, run_charge};
 
 /// Seeds the PR job runs unless `DST_SEED` or `DST_SEEDS` is set.
 pub fn fixed_seeds() -> Vec<u64> {

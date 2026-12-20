@@ -61,6 +61,8 @@ resolver = "2"
 disallowed_methods = "warn"
 
 [features]
+# Optional native Redis workload-cache adapter (not a durable runtime backend).
+redis = ["dep:redis", "dep:uuid"]
 # Slim kernel: in-memory jobs, no dashboard, stores, LLM client, or Locus.
 # Restore the 0.16 host graph with `features = ["full"]` (or `native`).
 default = []
@@ -245,6 +247,8 @@ locus-surreal-adapter = { version = "0.2.0", optional = true, default-features =
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # RUSTSEC-2026-0386 is fixed in 1.53.3. 1.54.0 is yanked and is RUSTSEC-2026-0384.
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+redis = { version = "0.32.7", optional = true, default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
+uuid = { version = "1", optional = true, features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 # Floors for crates the published native graph can still resolve below the
 # patched release (reqwest, surrealdb, hyper, sqlx). Enabled by `native-floors`

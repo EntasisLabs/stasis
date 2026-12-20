@@ -129,6 +129,7 @@ impl JobHandler for DelegatingJobHandler {
 #[derive(Clone)]
 pub struct StasisRuntimeBuilder {
     backend: RuntimeBackend,
+    workload_cache: Option<crate::workload_cache::WorkloadCache>,
     #[cfg(feature = "llm-chat")]
     chat_client: Option<Arc<dyn AiChatClient>>,
     #[cfg(feature = "llm-genai")]
@@ -255,6 +256,7 @@ impl StasisRuntimeBuilder {
     pub fn new(backend: RuntimeBackend) -> Self {
         Self {
             backend,
+            workload_cache: None,
             #[cfg(feature = "llm-chat")]
             chat_client: None,
             #[cfg(feature = "llm-genai")]
@@ -598,6 +600,12 @@ impl StasisRuntimeBuilder {
         include_cluster_control_handlers
     );
 
+    /// Opt in to a workload cache shared by this runtime's handlers and SDK.
+    pub fn with_workload_cache(mut self, cache: crate::workload_cache::WorkloadCache) -> Self {
+        self.workload_cache = Some(cache);
+        self
+    }
+
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = Some(clock);
         self
@@ -635,6 +643,10 @@ impl StasisRuntimeBuilder {
             RuntimeFactory::build_with(self.backend, Some(clock.clone()), id_generator).await?;
         #[cfg(feature = "llm-genai")]
         let mut chat_middlewares = self.chat_middlewares;
+
+        if let Some(cache) = self.workload_cache {
+            runtime.set_workload_cache(cache);
+        }
 
         if let (Some(metrics), Some(tracing)) = (
             self.runtime_telemetry_metrics.clone(),

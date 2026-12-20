@@ -52,6 +52,7 @@ pub mod domain;
 pub mod infrastructure;
 pub mod ports;
 pub mod sdk;
+pub mod workload_cache;
 
 pub use stasis_macros::stasis_tool;
 

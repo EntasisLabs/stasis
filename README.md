@@ -547,6 +547,13 @@ Each job is leased to one worker at a time. `heartbeat` extends the lease, and a
 
 The same steps are still available one call at a time: `recover_stale`, `materialize_recurring_now`, `process_once`, and `publish_pending_events`.
 
+## Workload cache
+
+Workloads can opt into a bounded local cache with an optional shared tier (like Redis).
+The cache is disabled by default and never changes durable job behavior. See the
+[workload cache guide](docs/design/workload-cache.md) and
+[runnable example](examples/workload_cache.rs).
+
 ## Storage
 
 | Backend | Constructor | Feature |
