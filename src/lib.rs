@@ -323,7 +323,10 @@ pub mod tool_prelude {
     pub use crate::application::orchestration::tools::{
         DynamicTool, FunctionTool, IntoToolError, StatefulTool,
     };
-    pub use crate::sdk::job_tool::{JobExecutionMode, JobTool, JobToolAdmissionPolicy};
+    pub use crate::sdk::job_tool::{
+        JobCompletionReceipt, JobExecutionMode, JobReceiptStatus, JobSubmissionReceipt, JobTool,
+        JobToolAdmissionPolicy,
+    };
     pub use stasis_macros::stasis_tool;
 }
 
