@@ -98,10 +98,7 @@ pub fn json_schema_for<T: JsonSchema>() -> Option<Value> {
     serde_json::to_value(schema.schema).ok()
 }
 
-fn wrap_typed_async_handler<I, O, E, F, Fut>(
-    tool_name: String,
-    handler: F,
-) -> BoxedToolHandler
+fn wrap_typed_async_handler<I, O, E, F, Fut>(tool_name: String, handler: F) -> BoxedToolHandler
 where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
@@ -384,11 +381,10 @@ impl StatefulTool {
         F: Fn(Arc<S>, I, ToolContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<O, E>> + ToolFutureBound,
     {
-        let inner = FunctionTool::with_context(
-            name,
-            description,
-            move |input: I, context: ToolContext| handler(Arc::clone(&state), input, context),
-        );
+        let inner =
+            FunctionTool::with_context(name, description, move |input: I, context: ToolContext| {
+                handler(Arc::clone(&state), input, context)
+            });
         Self { inner }
     }
 
@@ -407,10 +403,15 @@ impl StatefulTool {
         F: Fn(Arc<S>, I) -> std::result::Result<O, E> + Send + Sync + 'static,
     {
         let handler = Arc::new(handler);
-        Self::new(name, description, state, move |service: Arc<S>, input: I| {
-            let handler = handler.clone();
-            async move { handler(service, input) }
-        })
+        Self::new(
+            name,
+            description,
+            state,
+            move |service: Arc<S>, input: I| {
+                let handler = handler.clone();
+                async move { handler(service, input) }
+            },
+        )
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {

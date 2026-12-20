@@ -53,6 +53,7 @@ pub struct ToolCancellation;
 
 impl ToolCancellation {
     /// Creates a `(handle, receiver)` pair for cooperative tool cancellation.
+    #[allow(clippy::new_ret_no_self)]
     pub fn new() -> (ToolCancellationHandle, watch::Receiver<bool>) {
         let (tx, rx) = watch::channel(false);
         (ToolCancellationHandle { tx }, rx)
@@ -143,9 +144,7 @@ impl ToolContext {
 
     /// Returns true if cooperative cancellation has been signaled.
     pub fn is_cancelled(&self) -> bool {
-        self.cancellation
-            .as_ref()
-            .is_some_and(|rx| *rx.borrow())
+        self.cancellation.as_ref().is_some_and(|rx| *rx.borrow())
     }
 
     /// Resolves once cooperative cancellation is signaled.

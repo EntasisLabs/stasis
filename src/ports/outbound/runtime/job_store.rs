@@ -328,7 +328,8 @@ pub trait JobStore: StoreBound {
     }
 
     /// Inserts `job` when `idempotency_key` is new. An equivalent repeat returns the existing id
-    /// and does not change the stored row; a conflicting repeat returns [`StasisError::JobConflict`].
+    /// and does not change the stored row; a conflicting repeat returns
+    /// [`crate::domain::errors::StasisError::JobConflict`].
     async fn insert_if_new_idempotency_key(&self, job: Job) -> Result<String> {
         self.submit_job(crate::domain::runtime::job::JobSubmission::new(
             job, false, true,
@@ -343,7 +344,8 @@ pub trait JobStore: StoreBound {
     /// - When an existing job matches and is logically equivalent, returns the canonical admitted
     ///   ID without modifying or resetting the existing job.
     /// - When the job ID and idempotency key resolve to incompatible jobs, or the existing job
-    ///   conflicts with the incoming submission, returns [`StasisError::JobConflict`].
+    ///   conflicts with the incoming submission, returns
+    ///   [`crate::domain::errors::StasisError::JobConflict`].
     async fn submit_job(
         &self,
         submission: crate::domain::runtime::job::JobSubmission,

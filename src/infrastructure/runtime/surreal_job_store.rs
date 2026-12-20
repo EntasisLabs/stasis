@@ -332,13 +332,14 @@ impl JobStore for SurrealJobStore {
                     Self::port_err("insert job", e)
                 }
             })?;
-        response.check().map_err(|e| {
-            if Self::already_exists_message(&e) {
-                StasisError::JobConflict(format!("job already exists: '{job_id}'"))
-            } else {
-                Self::port_err("insert job", e)
+        if let Some(err) = Self::collect_response_errors(response) {
+            if Self::already_exists_message(&err) {
+                return Err(StasisError::JobConflict(format!(
+                    "job already exists: '{job_id}'"
+                )));
             }
-        })?;
+            return Err(Self::port_err("insert job", err));
+        }
 
         Ok(())
     }
@@ -758,17 +759,33 @@ COMMIT TRANSACTION;
         Self::decision(response)
     }
     async fn get(&self, id: &str) -> Result<Option<Job>> {
-        let mut response = self
+        let mut response = match self
             .db
             .query("SELECT * FROM type::record($table, $id)")
             .bind(("table", self.table.clone()))
             .bind(("id", id.to_string()))
             .await
-            .map_err(|e| Self::port_err("get job", e))?;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(None);
+                }
+                return Err(Self::port_err("get job", err));
+            }
+        };
 
-        let row: Option<JobRecord> = response
-            .take(0)
-            .map_err(|e| Self::port_err("decode job", e))?;
+        let row: Option<JobRecord> = match response.take(0) {
+            Ok(row) => row,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(None);
+                }
+                return Err(Self::port_err("decode job", err));
+            }
+        };
 
         row.map(Job::try_from).transpose()
     }
@@ -904,16 +921,32 @@ COMMIT TRANSACTION;
         SurrealJobStore::submit_job_atomic(self, submission).await
     }
     async fn list_by_state(&self, state: JobState) -> Result<Vec<Job>> {
-        let mut response = self
+        let mut response = match self
             .db
             .query("SELECT * FROM type::table($table)")
             .bind(("table", self.table.clone()))
             .await
-            .map_err(|e| Self::port_err("list jobs by state", e))?;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(Vec::new());
+                }
+                return Err(Self::port_err("list jobs by state", err));
+            }
+        };
 
-        let rows: Vec<JobRecord> = response
-            .take(0)
-            .map_err(|e| Self::port_err("decode jobs by state", e))?;
+        let rows: Vec<JobRecord> = match response.take(0) {
+            Ok(rows) => rows,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("does not exist") && message.contains(&self.table) {
+                    return Ok(Vec::new());
+                }
+                return Err(Self::port_err("decode jobs by state", err));
+            }
+        };
 
         let mut jobs = Vec::new();
         for row in rows {
@@ -1737,7 +1770,7 @@ impl SurrealJobStore {
             Err(err) if Self::already_exists_message(&err) => {}
             Err(err) => return Err(Self::port_err("admit inbound", err)),
             Ok(response) => {
-                if let Err(err) = response.check()
+                if let Some(err) = Self::collect_response_errors(response)
                     && !Self::already_exists_message(&err)
                 {
                     return Err(Self::port_err("admit inbound", err));
@@ -1840,9 +1873,9 @@ impl SurrealJobStore {
             };
 
             let tx_error = match result {
-                Ok(response) => match response.check() {
-                    Ok(_) => return Ok(submission.job.id),
-                    Err(err) => err.to_string(),
+                Ok(response) => match Self::collect_response_errors(response) {
+                    None => return Ok(submission.job.id),
+                    Some(err) => err,
                 },
                 Err(err) => err.to_string(),
             };
@@ -1938,6 +1971,20 @@ impl SurrealJobStore {
             "submit job",
             "atomic submission exhausted transaction conflict retries",
         ))
+    }
+
+    fn collect_response_errors(mut response: surrealdb::IndexedResults) -> Option<String> {
+        let errors = response.take_errors();
+        if errors.is_empty() {
+            return None;
+        }
+        Some(
+            errors
+                .into_iter()
+                .map(|(idx, err)| format!("[{idx}] {err}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     }
 
     fn already_exists_message(err: &impl std::fmt::Display) -> bool {

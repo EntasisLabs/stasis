@@ -59,7 +59,10 @@ async fn run_application(label: &str, runtime: StasisRuntime) -> Result<()> {
         .register(JobTool::<EchoJob>::new(runtime.clone()))?
         .build();
     let receipt = tools
-        .invoke_tool("portable.echo_job", json!({ "message": format!("via tool on {label}") }))
+        .invoke_tool(
+            "portable.echo_job",
+            json!({ "message": format!("via tool on {label}") }),
+        )
         .await?;
 
     runtime.process_once("portable", "worker-1").await?;

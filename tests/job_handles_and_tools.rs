@@ -170,7 +170,11 @@ async fn job_handle_lifecycle_results_failure_cancel_and_reconstruction() {
         match failed.result().await.unwrap() {
             JobOutcome::Failed { state, error } => {
                 assert_eq!(state, JobState::DeadLetter, "{backend}");
-                assert!(error.unwrap_or_default().contains("report generation failed"));
+                assert!(
+                    error
+                        .unwrap_or_default()
+                        .contains("report generation failed")
+                );
             }
             other => panic!("{backend}: expected Failed, got {other:?}"),
         }

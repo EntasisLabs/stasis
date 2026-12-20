@@ -136,7 +136,10 @@ async fn caller_assigned_and_preallocated_ids_preserve_identity_and_provenance()
         assert_eq!(stored.idempotency_key, "report-req-1", "{backend}");
         assert_eq!(stored.correlation_id, "wf-99", "{backend}");
         assert_eq!(stored.causation_id, "parent-job-1", "{backend}");
-        assert_eq!(stored.trace_id, "0123456789abcdef0123456789abcdef", "{backend}");
+        assert_eq!(
+            stored.trace_id, "0123456789abcdef0123456789abcdef",
+            "{backend}"
+        );
 
         // Explicit custom caller-chosen ID (not from allocator)
         let custom_id = "report_custom_2026-12-20_acct-99";
@@ -372,7 +375,11 @@ async fn retries_retain_identity_and_post_completion_retry_does_not_reset_job() 
         let job_after = runtime.get_job(&id).await.expect("get").expect("exists");
         assert_eq!(job_after.state, JobState::Succeeded, "{backend}");
         assert_eq!(
-            runtime.list_job_attempts(&id).await.expect("attempts").len(),
+            runtime
+                .list_job_attempts(&id)
+                .await
+                .expect("attempts")
+                .len(),
             2,
             "{backend}: duplicate submission must not add attempts"
         );
@@ -458,13 +465,22 @@ async fn concurrent_equivalent_and_conflicting_submissions_are_atomic() {
                     ok_count += 1;
                 }
                 Err(err) => {
-                    assert!(err.is_conflict(), "{backend}: expected conflict, got {err:?}");
+                    assert!(
+                        err.is_conflict(),
+                        "{backend}: expected conflict, got {err:?}"
+                    );
                     conflict_count += 1;
                 }
             }
         }
-        assert_eq!(ok_count, 1, "{backend}: exactly one conflicting submission must win");
-        assert_eq!(conflict_count, 7, "{backend}: remaining conflicting submissions must fail");
+        assert_eq!(
+            ok_count, 1,
+            "{backend}: exactly one conflicting submission must win"
+        );
+        assert_eq!(
+            conflict_count, 7,
+            "{backend}: remaining conflicting submissions must fail"
+        );
     }
 }
 

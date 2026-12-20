@@ -81,7 +81,9 @@ pub(crate) fn validate_job_contract<J: StasisJob>(job: &Job) -> Result<()> {
     if job.job_type != J::NAME {
         return Err(StasisError::ContractMismatch(format!(
             "job '{}' has contract '{}' but handle expects '{}'",
-            job.id, job.job_type, J::NAME
+            job.id,
+            job.job_type,
+            J::NAME
         )));
     }
     if let Some(version) = extract_typed_envelope_version(&job.payload_ref)
@@ -250,9 +252,8 @@ impl<J: StasisJob> JobHandle<J> {
         poll_interval: Duration,
         cancellation: Option<watch::Receiver<bool>>,
     ) -> Result<JobWaitOutcome<J::Output>> {
-        let timeout_chrono = chrono::Duration::from_std(timeout).map_err(|err| {
-            StasisError::PortFailure(format!("wait timeout is too large: {err}"))
-        })?;
+        let timeout_chrono = chrono::Duration::from_std(timeout)
+            .map_err(|err| StasisError::PortFailure(format!("wait timeout is too large: {err}")))?;
         let deadline = self.clock.now() + timeout_chrono;
         let poll_step = poll_interval.max(Duration::from_millis(1));
         let mut cancel_rx = cancellation;

@@ -4,7 +4,7 @@
 //! # Explicit exposure & security boundary
 //!
 //! Stasis never exposes registered jobs as tools automatically. Applications opt in
-//! per job contract by constructing [`JobTool::<J>::new(runtime)`] and registering it
+//! per job contract by constructing [`JobTool::new`] (`JobTool::<J>::new(runtime)`) and registering it
 //! on their [`InMemoryToolRegistry`](crate::application::orchestration::tool_registry::InMemoryToolRegistry).
 //!
 //! Metadata visibility does not grant execution authority. Use
@@ -259,7 +259,8 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
     }
 
     async fn invoke(&self, input: Value) -> Result<Value> {
-        self.invoke_with_context(input, ToolContext::default()).await
+        self.invoke_with_context(input, ToolContext::default())
+            .await
     }
 
     async fn invoke_with_context(&self, input: Value, context: ToolContext) -> Result<Value> {
@@ -304,11 +305,7 @@ impl<J: StasisJob> StasisTool for JobTool<J> {
         if let Some(correlation_id) = context.correlation_id.as_ref() {
             builder = builder.correlation_id(correlation_id.clone());
         }
-        if let Some(causation) = context
-            .job_id
-            .as_ref()
-            .or(context.causation_id.as_ref())
-        {
+        if let Some(causation) = context.job_id.as_ref().or(context.causation_id.as_ref()) {
             builder = builder.causation_id(causation.clone());
         }
         if let Some(trace_id) = context.trace_id.as_ref() {

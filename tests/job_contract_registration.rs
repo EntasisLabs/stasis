@@ -165,7 +165,11 @@ async fn producer_only_registration_discovers_contracts_without_local_consumer()
         assert_eq!(contract.queue, "reports", "{backend}");
         assert_eq!(contract.priority, 50, "{backend}");
         assert_eq!(contract.retry.max_attempts, 4, "{backend}");
-        assert_eq!(contract.timeout, Some(Duration::from_secs(120)), "{backend}");
+        assert_eq!(
+            contract.timeout,
+            Some(Duration::from_secs(120)),
+            "{backend}"
+        );
         assert!(contract.input_schema.is_some(), "{backend}: input schema");
         assert!(contract.output_schema.is_some(), "{backend}: output schema");
 

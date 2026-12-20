@@ -255,14 +255,22 @@ async fn invalid_inputs_output_serialization_errors_handler_errors_and_duplicate
         .invoke_tool("always_fails", json!({ "city": "NYC" }))
         .await
         .expect_err("handler error must propagate");
-    assert!(handler_err.to_string().contains("upstream database offline"));
+    assert!(
+        handler_err
+            .to_string()
+            .contains("upstream database offline")
+    );
 
     // Output serialization failure.
     let ser_err = registry
         .invoke_tool("broken_output", json!({ "city": "NYC" }))
         .await
         .expect_err("serialization error must fail");
-    assert!(ser_err.to_string().contains("simulated serialization failure"));
+    assert!(
+        ser_err
+            .to_string()
+            .contains("simulated serialization failure")
+    );
 
     // Duplicate registration fails deterministically with DuplicateTool.
     let dup = registry
@@ -355,7 +363,10 @@ async fn tool_context_propagates_metadata_cancellation_and_deadlines() {
     });
     tokio::task::yield_now().await;
     cancel_handle.cancel();
-    let cancelled_err = task.await.unwrap().expect_err("cancellation must propagate");
+    let cancelled_err = task
+        .await
+        .unwrap()
+        .expect_err("cancellation must propagate");
     assert!(cancelled_err.is_cancelled());
 
     // Pre-cancelled context is rejected before running handler.

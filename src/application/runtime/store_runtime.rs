@@ -108,6 +108,8 @@ use crate::ports::outbound::runtime::{
     job_continuation_store::JobContinuationStore,
 };
 use crate::workload_cache::WorkloadCache;
+type VersionedHandlerMap = Arc<RwLock<HashMap<(String, u32), Arc<dyn JobHandler>>>>;
+
 /// Store parameters: job, recurring, outbox, attempt, wait, continuation, inbound, lease.
 #[derive(Clone)]
 pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
@@ -120,7 +122,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     pub inbound_trigger_store: I,
     pub lease_store: L,
     handlers: Arc<RwLock<HashMap<String, Arc<dyn JobHandler>>>>,
-    versioned_handlers: Arc<RwLock<HashMap<(String, u32), Arc<dyn JobHandler>>>>,
+    versioned_handlers: VersionedHandlerMap,
     job_contracts: crate::application::runtime::job_registry::JobContractRegistry,
     publisher: Arc<RwLock<Option<Arc<dyn EventPublisher>>>>,
     publish_policy: Arc<RwLock<OutboxPublishPolicy>>,
