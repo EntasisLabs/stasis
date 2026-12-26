@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use crate::application::runtime::runtime_job_dx;
 use crate::application::runtime::store_runtime::StoreRuntime;
 use crate::domain::errors::{Result, StasisError};
-use crate::domain::runtime::job::{Job, JobState};
+use crate::domain::runtime::job::{CancelOutcome, Job, JobState, cancellation_denial};
 use crate::domain::runtime::job_attempt::JobAttempt;
 use crate::domain::runtime::outbox::{OutboxClaim, OutboxEvent, OutboxStatus, outbox_claim_open};
 use crate::domain::runtime::recurring::RecurringDefinition;
@@ -434,9 +434,10 @@ impl InMemoryJobStore {
         state: &mut NativeState,
         job_id: &str,
         fence: Option<(&str, Option<u32>, Option<u64>)>,
-    ) -> Result<Option<Job>> {
+        condition: Option<(u64, &[JobState])>,
+    ) -> Result<CancelOutcome> {
         let Some(current) = state.jobs.get(job_id).cloned() else {
-            return Ok(None);
+            return Ok(CancelOutcome::Missing);
         };
         if let Some((expected_job_type, expected_version, expected_incarnation)) = fence {
             crate::domain::runtime::typed_contract::validate_job_identity_fields(
@@ -446,8 +447,8 @@ impl InMemoryJobStore {
                 expected_incarnation,
             )?;
         }
-        if runtime_job_dx::is_terminal(&current.state) {
-            return Ok(None);
+        if let Some(denial) = cancellation_denial(&current, condition) {
+            return Ok(denial);
         }
         let now = self.clock.now();
         if let Some(grant) = ExecutionGrant::from_job(&current) {
@@ -483,7 +484,7 @@ impl InMemoryJobStore {
             ),
             receipt,
         );
-        Ok(Some(job))
+        Ok(CancelOutcome::Committed(Box::new(job)))
     }
 }
 
@@ -581,7 +582,8 @@ impl JobStore for InMemoryJobStore {
         use crate::domain::runtime::job::{check_submission_equivalence, validate_job_id};
 
         validate_job_id(&submission.job.id)?;
-        if submission.job.state != JobState::Enqueued || submission.job.output_provenance.is_some() {
+        if submission.job.state != JobState::Enqueued || submission.job.output_provenance.is_some()
+        {
             return Err(StasisError::PortFailure(
                 "insert requires a new enqueued job without terminal output".into(),
             ));
@@ -861,7 +863,8 @@ impl JobStore for InMemoryJobStore {
             .state
             .write()
             .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
-        self.cancel_execution_locked(&mut state, job_id, None)
+        self.cancel_execution_locked(&mut state, job_id, None, None)
+            .map(CancelOutcome::into_committed)
     }
     async fn cancel_execution_fenced(
         &self,
@@ -878,6 +881,25 @@ impl JobStore for InMemoryJobStore {
             &mut state,
             job_id,
             Some((expected_job_type, expected_version, expected_incarnation)),
+            None,
+        )
+        .map(CancelOutcome::into_committed)
+    }
+    async fn cancel_execution_if(
+        &self,
+        job_id: &str,
+        incarnation: u64,
+        allowed_states: &[JobState],
+    ) -> Result<CancelOutcome> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StasisError::PortFailure("native state poisoned".into()))?;
+        self.cancel_execution_locked(
+            &mut state,
+            job_id,
+            None,
+            Some((incarnation, allowed_states)),
         )
     }
     async fn acknowledge_cleanup(

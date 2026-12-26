@@ -43,7 +43,7 @@ use crate::application::use_cases::investigate_runtime_lineage::{
 };
 use crate::domain::errors::{Result, StasisError};
 use crate::domain::runtime::inbound_trigger::{InboundAccept, InboundProtocol};
-use crate::domain::runtime::job::{Job, JobState, NewJob};
+use crate::domain::runtime::job::{CancelOutcome, Job, JobState, NewJob};
 use crate::domain::runtime::job_attempt::JobAttempt;
 use crate::domain::runtime::outbox::{OutboxEvent, OutboxPublishPolicy, OutboxStatus};
 use crate::domain::runtime::recurring::{RecurringDefinition, recurring_fire_key};
@@ -108,6 +108,12 @@ use crate::ports::outbound::runtime::{
     job_continuation_store::JobContinuationStore,
 };
 use crate::workload_cache::WorkloadCache;
+#[derive(Clone)]
+struct RawHandlerEntry {
+    handler: Arc<dyn JobHandler>,
+    legacy_only: bool,
+}
+
 type VersionedHandlerMap = Arc<RwLock<HashMap<(String, u32), Arc<dyn JobHandler>>>>;
 
 /// Store parameters: job, recurring, outbox, attempt, wait, continuation, inbound, lease.
@@ -121,7 +127,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     pub continuation_store: Cn,
     pub inbound_trigger_store: I,
     pub lease_store: L,
-    handlers: Arc<RwLock<HashMap<String, Arc<dyn JobHandler>>>>,
+    handlers: Arc<RwLock<HashMap<String, RawHandlerEntry>>>,
     versioned_handlers: VersionedHandlerMap,
     job_contracts: crate::application::runtime::job_registry::JobContractRegistry,
     publisher: Arc<RwLock<Option<Arc<dyn EventPublisher>>>>,
@@ -437,24 +443,43 @@ where
     }
 
     pub fn register_handler<H: JobHandler + 'static>(&self, handler: H) -> Result<()> {
+        self.register_raw_handler(handler, false)
+    }
+
+    /// Register a raw JSON handler explicitly eligible to coexist with typed versions.
+    /// Top-level `version` and `payload` are reserved for typed envelopes.
+    pub fn register_legacy_handler<H: JobHandler + 'static>(&self, handler: H) -> Result<()> {
+        self.register_raw_handler(handler, true)
+    }
+
+    fn register_raw_handler<H: JobHandler + 'static>(
+        &self,
+        handler: H,
+        legacy_only: bool,
+    ) -> Result<()> {
         let mut handlers = self
             .handlers
             .write()
             .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
-        let versioned = self
-            .versioned_handlers
-            .read()
-            .map_err(|_| StasisError::PortFailure("versioned handlers lock poisoned".to_string()))?;
+        let versioned = self.versioned_handlers.read().map_err(|_| {
+            StasisError::PortFailure("versioned handlers lock poisoned".to_string())
+        })?;
 
         let job_type = handler.job_type().to_string();
         if handlers.contains_key(&job_type)
-            || versioned.keys().any(|(name, _)| name == &job_type)
+            || (!legacy_only && versioned.keys().any(|(name, _)| name == &job_type))
         {
             return Err(StasisError::PortFailure(format!(
                 "consumer for job type '{job_type}' is already registered"
             )));
         }
-        handlers.insert(job_type, Arc::new(handler));
+        handlers.insert(
+            job_type,
+            RawHandlerEntry {
+                handler: Arc::new(handler),
+                legacy_only,
+            },
+        );
         Ok(())
     }
 
@@ -500,22 +525,22 @@ where
         H: JobConsumer<T> + 'static,
     {
         let key = (T::NAME.to_string(), T::VERSION);
+        let handlers = self
+            .handlers
+            .read()
+            .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
+        if handlers
+            .get(T::NAME)
+            .is_some_and(|entry| !entry.legacy_only)
         {
-            let handlers = self
-                .handlers
-                .read()
-                .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
-            if handlers.contains_key(T::NAME) {
-                return Err(StasisError::PortFailure(format!(
-                    "consumer for job type '{}' is already registered",
-                    T::NAME
-                )));
-            }
+            return Err(StasisError::PortFailure(format!(
+                "consumer for job type '{}' is already registered",
+                T::NAME
+            )));
         }
-        let mut versioned = self
-            .versioned_handlers
-            .write()
-            .map_err(|_| StasisError::PortFailure("versioned handlers lock poisoned".to_string()))?;
+        let mut versioned = self.versioned_handlers.write().map_err(|_| {
+            StasisError::PortFailure("versioned handlers lock poisoned".to_string())
+        })?;
         if !replace && versioned.contains_key(&key) {
             return Err(StasisError::PortFailure(format!(
                 "consumer for job type '{}' version {} is already registered",
@@ -523,6 +548,8 @@ where
                 T::VERSION
             )));
         }
+        // Keep the raw registry read lock through insertion (raw registration takes
+        // the locks in the same order). Collision checks are atomic.
         // Validate or insert the contract before committing the consumer so an
         // incompatible contract never leaves a partial registration behind.
         self.job_contracts
@@ -661,37 +688,38 @@ where
     }
 
     fn resolve_handler(&self, job: &Job) -> Result<Option<Arc<dyn JobHandler>>> {
-        let envelope_version =
-            crate::domain::runtime::typed_contract::extract_typed_envelope_version(
-                &job.payload_ref,
-            );
-        {
-            let versioned = self.versioned_handlers.read().map_err(|_| {
-                StasisError::PortFailure("versioned handlers lock poisoned".to_string())
-            })?;
-            if let Some(version) = envelope_version {
-                if let Some(handler) = versioned.get(&(job.job_type.clone(), version)) {
-                    return Ok(Some(handler.clone()));
-                }
-                // Never silently route a versioned payload to an incompatible consumer version.
-                if versioned.keys().any(|(name, _)| name == &job.job_type) {
-                    return Ok(None);
-                }
-            } else if let Some((_, handler)) = versioned
-                .iter()
-                .filter(|((name, _), _)| name == &job.job_type)
-                .min_by_key(|((_, version), _)| *version)
-            {
-                // Payload is not a valid versioned typed envelope; let TypedJobHandler
-                // reject it deterministically as a fatal malformed typed payload.
-                return Ok(Some(handler.clone()));
-            }
-        }
+        use crate::domain::runtime::typed_contract::{
+            TypedEnvelopeInspection, inspect_typed_envelope,
+        };
         let handlers = self
             .handlers
             .read()
-            .map_err(|_| StasisError::PortFailure("handlers lock poisoned".to_string()))?;
-        Ok(handlers.get(&job.job_type).cloned())
+            .map_err(|_| StasisError::PortFailure("handlers lock poisoned".into()))?;
+        let raw = handlers.get(&job.job_type);
+        // Unrestricted raw handlers keep their existing opaque-wire semantics.
+        if let Some(entry) = raw.filter(|entry| !entry.legacy_only) {
+            return Ok(Some(entry.handler.clone()));
+        }
+        let versioned = self
+            .versioned_handlers
+            .read()
+            .map_err(|_| StasisError::PortFailure("versioned handlers lock poisoned".into()))?;
+        match inspect_typed_envelope(&job.payload_ref) {
+            TypedEnvelopeInspection::Versioned(version) => {
+                Ok(versioned.get(&(job.job_type.clone(), version)).cloned())
+            }
+            TypedEnvelopeInspection::LegacyRawJson if raw.is_some() => {
+                Ok(raw.map(|entry| entry.handler.clone()))
+            }
+            _ => {
+                // Preserve typed-only diagnostics for unversioned/malformed input.
+                Ok(versioned
+                    .iter()
+                    .filter(|((name, _), _)| name == &job.job_type)
+                    .min_by_key(|((_, version), _)| *version)
+                    .map(|(_, handler)| handler.clone()))
+            }
+        }
     }
 
     async fn emit_lifecycle_with_output(
@@ -748,6 +776,24 @@ where
         }
         self.replay_lifecycle().await?;
         Ok(report)
+    }
+
+    /// Atomically cancel the observed incarnation only in the authorized states.
+    /// Lifecycle receipts remain durable for normal replay.
+    pub async fn cancel_if(
+        &self,
+        job_id: &str,
+        incarnation: u64,
+        allowed_states: &[JobState],
+    ) -> Result<CancelOutcome> {
+        let outcome = self
+            .job_store
+            .cancel_execution_if(job_id, incarnation, allowed_states)
+            .await?;
+        if let CancelOutcome::Committed(job) = &outcome {
+            runtime_job_dx::request_cancel(&self.in_flight, job_id, job.execution_epoch);
+        }
+        Ok(outcome)
     }
 
     pub async fn cancel(&self, job_id: &str) -> Result<bool> {

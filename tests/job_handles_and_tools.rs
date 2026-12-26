@@ -837,6 +837,12 @@ async fn default_cancel_execution_fenced_fails_closed_without_non_atomic_fallbac
         "expected PortFailure, got {err:?}"
     );
 
+    let err = store
+        .cancel_execution_if("unfenced-1", 1, &[JobState::Enqueued])
+        .await
+        .expect_err("conditional cancellation must fail closed");
+    assert!(matches!(err, StasisError::PortFailure(_)));
+
     // Crucial: the stored job must NOT have been mutated by a non-atomic fallback.
     let stored = store.get("unfenced-1").await.unwrap().unwrap();
     assert_eq!(stored.state, JobState::Enqueued);

@@ -192,3 +192,78 @@ Dropping a `JobHandle<J>` or hitting a timeout in `wait_timeout` never cancels
 the durable job. Call `handle.cancel().await?` explicitly to request
 cancellation.
 
+
+## State-conditional cancellation
+
+A caller that authorizes cancellation only while a job is pending should use
+`RuntimeSdk::cancel_if` (or `StoreRuntime::cancel_if` / `JobStore::cancel_execution_if`),
+not a status check followed by `cancel`. Carry the native incarnation from the
+job snapshot used for the authorization decision:
+
+```rust,ignore
+use stasis::prelude::{CancelOutcome, JobState};
+
+let outcome = runtime.cancel_if(
+    &job.id,
+    job.incarnation,
+    &[JobState::Enqueued, JobState::Leased],
+).await?;
+match outcome {
+    CancelOutcome::Committed(_) | CancelOutcome::AlreadyCanceled => { /* success */ }
+    CancelOutcome::Missing => { /* no longer exists */ }
+    CancelOutcome::StaleIncarnation => { /* replacement; reauthorize explicitly */ }
+    CancelOutcome::DisallowedState(state) => { /* state changed; do not widen authority */ }
+}
+```
+
+The incarnation is mandatory and zero is not valid. The state predicate is
+part of native publication: memory checks it under the write lock, SQLite and
+the Durable Object SQL executor use their existing cancellation transaction,
+and Surreal checks the exact authorized snapshot state together with version,
+execution epoch and incarnation in its publication CAS. No terminal state can
+be overwritten, and a matching canceled incarnation is reported separately
+regardless of the allowed states. An empty allowed set cannot commit. The
+committed result includes the canceled job; cancellation receipts, outbox and
+execution cleanup are committed together. Lifecycle hooks are delivered through
+normal durable receipt replay; a hook failure does not change this outcome.
+Unsupported stores return a port error. Unrestricted `cancel` and typed handle
+`cancel` are unchanged.
+
+## Rolling migration of a logical job name
+
+Existing raw handlers registered with `register_handler` remain exclusive and
+can still consume opaque payload references. For jobs whose old persisted input
+is JSON, opt into `register_legacy_handler` instead, then register the typed
+consumer under the **same** logical name (either order):
+
+```rust,ignore
+runtime.register_legacy_handler(OldReportHandler)?;
+runtime.register_consumer::<GenerateReport, _>(ReportConsumer)?;
+```
+
+The legacy handler receives the original job without a wire rewrite. Old
+recurring templates materialize the same raw JSON. New `enqueue_job` and
+`recurring` submissions use the typed envelope and dispatch to the exact
+registered `(job_type, version)` consumer. Top-level `version` and `payload`
+are reserved in this mode; malformed JSON, incomplete or duplicate envelope
+fields, unknown versions, and invalid typed inputs cannot fall back to a raw
+handler. Do not opt in for a legacy schema that uses those reserved fields.
+Duplicates still fail registration. Keep the old handler installed until all
+pending, retryable, replayable and recurring raw jobs have drained or migrated.
+
+For external readers of job inputs (e.g. dashboards that need a top-level
+`display_name` or retention values), use `project_job_payload` from the prelude:
+
+```rust,ignore
+let (version, input) = stasis::prelude::project_job_payload(&job.payload_ref)?;
+// Check `version` against the application's supported input contracts.
+let display_name = input.get("display_name").and_then(|v| v.as_str());
+```
+
+This stable projection returns `(None, raw_json)` for legacy inputs and
+`(Some(version), envelope.payload)` for typed inputs; it rejects malformed
+envelopes without applying schema defaults. It does not validate the application's
+schema or supported versions. Do not decode the outer typed envelope as the
+old serde struct (defaulted fields may silently change meaning). Raw handlers
+retain their own diagnostics format; typed consumers retain the typed output
+envelope, so external result readers must likewise distinguish wire forms.

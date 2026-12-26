@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::domain::errors::Result;
-use crate::domain::runtime::job::{Job, JobState};
+use crate::domain::runtime::job::{CancelOutcome, Job, JobState};
 use crate::domain::runtime::placement::WorkerCapabilities;
 use crate::domain::runtime::recurring::RecurringDefinition;
 use crate::ports::outbound::runtime::recurring_store::RecurringStore;
@@ -101,6 +101,17 @@ pub trait JobStore: StoreBound {
         );
         Err(crate::domain::errors::StasisError::PortFailure(
             "native atomic fenced cancellation unsupported".into(),
+        ))
+    }
+    /// Cancel only the specified native incarnation in one of the allowed states.
+    /// Zero is not a valid incarnation fence. Terminal jobs are never modified.
+    /// Unsupported stores fail closed; there is no read/check/cancel fallback.
+    async fn cancel_execution_if(
+        &self, job_id: &str, incarnation: u64, allowed_states: &[JobState],
+    ) -> Result<CancelOutcome> {
+        let _ = (job_id, incarnation, allowed_states);
+        Err(crate::domain::errors::StasisError::PortFailure(
+            "native conditional cancellation unsupported".into(),
         ))
     }
     async fn acknowledge_cleanup(

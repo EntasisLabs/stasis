@@ -153,6 +153,48 @@ pub enum JobState {
     Canceled,
 }
 
+/// Result of an incarnation-fenced, state-conditional cancellation.
+#[derive(Clone, Debug)]
+pub enum CancelOutcome {
+    Missing,
+    StaleIncarnation,
+    DisallowedState(JobState),
+    AlreadyCanceled,
+    Committed(Box<Job>),
+}
+
+impl CancelOutcome {
+    pub(crate) fn into_committed(self) -> Option<Job> {
+        match self {
+            Self::Committed(job) => Some(*job),
+            _ => None,
+        }
+    }
+}
+
+/// Evaluate conditional authority against the same snapshot used for publication.
+pub(crate) fn cancellation_denial(
+    job: &Job,
+    condition: Option<(u64, &[JobState])>,
+) -> Option<CancelOutcome> {
+    if let Some((incarnation, states)) = condition {
+        if incarnation == 0 || job.incarnation != incarnation {
+            return Some(CancelOutcome::StaleIncarnation);
+        }
+        if job.state == JobState::Canceled {
+            return Some(CancelOutcome::AlreadyCanceled);
+        }
+        if !states.contains(&job.state) {
+            return Some(CancelOutcome::DisallowedState(job.state));
+        }
+    }
+    match job.state {
+        JobState::Enqueued | JobState::Leased | JobState::Running => None,
+        JobState::Canceled => Some(CancelOutcome::AlreadyCanceled),
+        state => Some(CancelOutcome::DisallowedState(state)),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackoffPolicy {
     pub base_delay_seconds: i64,
