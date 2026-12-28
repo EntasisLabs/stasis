@@ -149,6 +149,17 @@ impl Worker {
     #[cfg(not(target_arch = "wasm32"))]
     async fn run_spawned(self) -> Result<()> {
         let mut tasks = tokio::task::JoinSet::new();
+        // Run recurring materialization and outbox publishing in a single shared
+        // housekeeping loop rather than multiplying global sweeps by worker concurrency.
+        {
+            let runtime = self.runtime.clone();
+            let idle = self.idle;
+            let scheduler_id = format!("{}-0", self.id_prefix);
+            let mut shutdown = self.shutdown_rx.clone();
+            tasks.spawn(async move {
+                run_housekeeping_loop(runtime, scheduler_id, idle, &mut shutdown).await
+            });
+        }
         for index in 0..self.concurrency {
             let runtime = self.runtime.clone();
             let queues = self.queues.clone();
@@ -181,6 +192,36 @@ impl Worker {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+async fn run_housekeeping_loop(
+    runtime: RuntimeSdk,
+    scheduler_id: String,
+    idle: Duration,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<()> {
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        let materialized = runtime.materialize_recurring_now(&scheduler_id).await?;
+        let published = runtime.publish_pending_events(100).await?;
+        if *shutdown.borrow() {
+            break;
+        }
+        if materialized == 0 && published == 0 {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(idle) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_loop(
     runtime: RuntimeSdk,
     queues: Vec<String>,
@@ -192,8 +233,6 @@ async fn run_loop(
         if *shutdown.borrow() {
             break;
         }
-        runtime.recover_stale().await?;
-        runtime.materialize_recurring_now(&worker_id).await?;
         let mut worked = false;
         for queue in &queues {
             if *shutdown.borrow() {
@@ -203,7 +242,6 @@ async fn run_loop(
                 worked = true;
             }
         }
-        runtime.publish_pending_events(100).await?;
         if *shutdown.borrow() {
             break;
         }

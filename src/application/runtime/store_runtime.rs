@@ -116,6 +116,136 @@ struct RawHandlerEntry {
 
 type VersionedHandlerMap = Arc<RwLock<HashMap<(String, u32), Arc<dyn JobHandler>>>>;
 
+const DEFAULT_AUTO_RECOVERY_INTERVAL_MS: i64 = 1_000;
+
+#[derive(Clone)]
+enum RecoveryFlightOutcome {
+    Running,
+    Completed,
+    Failed(String),
+    Cancelled,
+}
+
+struct RecoveryFlight {
+    target_now: DateTime<Utc>,
+    tx: tokio::sync::watch::Sender<RecoveryFlightOutcome>,
+}
+
+impl RecoveryFlight {
+    fn new(target_now: DateTime<Utc>) -> Self {
+        let (tx, _rx) = tokio::sync::watch::channel(RecoveryFlightOutcome::Running);
+        Self { target_now, tx }
+    }
+
+    fn finish(&self, outcome: RecoveryFlightOutcome) {
+        self.tx.send_if_modified(|current| {
+            if matches!(current, RecoveryFlightOutcome::Running) {
+                *current = outcome;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    async fn wait(&self) -> RecoveryFlightOutcome {
+        let mut rx = self.tx.subscribe();
+        loop {
+            let current = rx.borrow_and_update().clone();
+            if !matches!(current, RecoveryFlightOutcome::Running) {
+                return current;
+            }
+            if rx.changed().await.is_err() {
+                return RecoveryFlightOutcome::Cancelled;
+            }
+        }
+    }
+}
+
+struct AutoRecoveryState {
+    in_flight: Option<Arc<RecoveryFlight>>,
+    last_clean_at: Option<DateTime<Utc>>,
+    dirty_epoch: u64,
+    clean_epoch: u64,
+    interval_ms: i64,
+}
+
+struct AutoRecoveryCoordinator {
+    state: std::sync::Mutex<AutoRecoveryState>,
+}
+
+impl AutoRecoveryCoordinator {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(AutoRecoveryState {
+                in_flight: None,
+                last_clean_at: None,
+                dirty_epoch: 1,
+                clean_epoch: 0,
+                interval_ms: DEFAULT_AUTO_RECOVERY_INTERVAL_MS,
+            }),
+        }
+    }
+
+    fn set_interval(&self, interval: Duration) {
+        if let Ok(mut state) = self.state.lock() {
+            state.interval_ms = interval.num_milliseconds().max(0);
+        }
+    }
+
+    fn note_recovery_needed(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dirty_epoch = state.dirty_epoch.saturating_add(1);
+        }
+    }
+
+    fn snapshot_epoch(&self) -> u64 {
+        self.state
+            .lock()
+            .map(|state| state.dirty_epoch)
+            .unwrap_or(0)
+    }
+
+    fn mark_clean_if_unchanged(&self, start_epoch: u64, now: DateTime<Utc>) {
+        if let Ok(mut state) = self.state.lock()
+            && state.dirty_epoch == start_epoch
+            && state.in_flight.is_none()
+        {
+            state.clean_epoch = start_epoch;
+            state.last_clean_at = Some(now);
+        }
+    }
+
+    fn is_covered(now: DateTime<Utc>, covered_at: DateTime<Utc>, interval: Duration) -> bool {
+        let elapsed = now.signed_duration_since(covered_at);
+        elapsed >= Duration::zero() && elapsed < interval
+    }
+}
+
+struct RecoveryFlightGuard {
+    coordinator: Arc<AutoRecoveryCoordinator>,
+    flight: Arc<RecoveryFlight>,
+    completed: bool,
+}
+
+impl Drop for RecoveryFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut state) = self.coordinator.state.lock() {
+                if state
+                    .in_flight
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &self.flight))
+                {
+                    state.in_flight = None;
+                }
+                state.dirty_epoch = state.dirty_epoch.saturating_add(1);
+            }
+            self.flight.finish(RecoveryFlightOutcome::Cancelled);
+        }
+    }
+}
+
 /// Store parameters: job, recurring, outbox, attempt, wait, continuation, inbound, lease.
 #[derive(Clone)]
 pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
@@ -140,6 +270,7 @@ pub struct StoreRuntime<J, R, O, A, W, Cn, I, L> {
     retention_policy: Arc<RwLock<RetentionPolicy>>,
     in_flight: InFlightMap,
     lifecycle_delivery: Arc<tokio::sync::Mutex<()>>,
+    auto_recovery: Arc<AutoRecoveryCoordinator>,
     app_services: Arc<crate::application::runtime::service_map::ServiceMap>,
     inbox: Arc<crate::application::runtime::receive::InboxSources>,
     poison: Arc<dyn crate::ports::outbound::runtime::poison_store::PoisonRecordStore>,
@@ -199,6 +330,7 @@ where
             retention_policy: Arc::new(RwLock::new(RetentionPolicy::default())),
             in_flight: runtime_job_dx::new_in_flight_map(),
             lifecycle_delivery: Arc::new(tokio::sync::Mutex::new(())),
+            auto_recovery: Arc::new(AutoRecoveryCoordinator::new()),
             workload_cache: None,
             app_services: Arc::new(crate::application::runtime::service_map::ServiceMap::new()),
             inbox: Arc::new(crate::application::runtime::receive::InboxSources::default()),
@@ -206,6 +338,16 @@ where
                 crate::infrastructure::runtime::in_memory_poison_store::InMemoryPoisonStore::new(),
             ),
         }
+    }
+
+    /// Configures the minimum injected-clock interval between automatic stale-lease
+    /// recovery sweeps triggered by [`Self::process_once_with_capabilities`].
+    ///
+    /// Explicit [`Self::recover_stale`] / [`Self::recover_stale_now`] calls always run
+    /// immediately regardless of this interval.
+    pub fn with_auto_recovery_interval(self, interval: Duration) -> Self {
+        self.auto_recovery.set_interval(interval);
+        self
     }
 
     pub fn with_poison_store(
@@ -761,6 +903,20 @@ where
     }
 
     pub async fn recover_stale(&self, now: DateTime<Utc>) -> Result<StaleRecoverReport> {
+        let start_epoch = self.auto_recovery.snapshot_epoch();
+        match self.run_recover_stale(now).await {
+            Ok(report) => {
+                self.auto_recovery.mark_clean_if_unchanged(start_epoch, now);
+                Ok(report)
+            }
+            Err(err) => {
+                self.auto_recovery.note_recovery_needed();
+                Err(err)
+            }
+        }
+    }
+
+    async fn run_recover_stale(&self, now: DateTime<Utc>) -> Result<StaleRecoverReport> {
         let expired = self.job_store.list_expired_leases(now).await?;
         let mut report = StaleRecoverReport::default();
         for job in expired {
@@ -778,6 +934,113 @@ where
         Ok(report)
     }
 
+    async fn recover_stale_for_poll(&self, now: DateTime<Utc>) -> Result<()> {
+        if crate::application::runtime::task_seam::installed() {
+            self.recover_stale(now).await?;
+            return Ok(());
+        }
+        loop {
+            enum Action {
+                Skip,
+                Wait {
+                    flight: Arc<RecoveryFlight>,
+                    sufficient: bool,
+                },
+                Lead {
+                    flight: Arc<RecoveryFlight>,
+                    start_epoch: u64,
+                },
+            }
+
+            let action = {
+                let mut state = self.auto_recovery.state.lock().map_err(|_| {
+                    StasisError::PortFailure("auto recovery lock poisoned".to_string())
+                })?;
+                let interval = Duration::milliseconds(state.interval_ms.max(0));
+                let is_dirty = state.dirty_epoch != state.clean_epoch;
+                if !is_dirty
+                    && let Some(last) = state.last_clean_at
+                    && AutoRecoveryCoordinator::is_covered(now, last, interval)
+                {
+                    Action::Skip
+                } else if let Some(flight) = state.in_flight.clone() {
+                    let sufficient = now <= flight.target_now
+                        || AutoRecoveryCoordinator::is_covered(now, flight.target_now, interval);
+                    Action::Wait { flight, sufficient }
+                } else {
+                    let flight = Arc::new(RecoveryFlight::new(now));
+                    let start_epoch = state.dirty_epoch;
+                    state.in_flight = Some(flight.clone());
+                    Action::Lead {
+                        flight,
+                        start_epoch,
+                    }
+                }
+            };
+
+            match action {
+                Action::Skip => return Ok(()),
+                Action::Wait { flight, sufficient } => match flight.wait().await {
+                    RecoveryFlightOutcome::Completed => {
+                        if sufficient {
+                            return Ok(());
+                        }
+                    }
+                    RecoveryFlightOutcome::Failed(message) => {
+                        return Err(StasisError::PortFailure(message));
+                    }
+                    RecoveryFlightOutcome::Cancelled | RecoveryFlightOutcome::Running => {}
+                },
+                Action::Lead {
+                    flight,
+                    start_epoch,
+                } => {
+                    let mut guard = RecoveryFlightGuard {
+                        coordinator: self.auto_recovery.clone(),
+                        flight: flight.clone(),
+                        completed: false,
+                    };
+                    let result = self.run_recover_stale(now).await;
+                    guard.completed = true;
+                    match result {
+                        Ok(_report) => {
+                            if let Ok(mut state) = self.auto_recovery.state.lock() {
+                                if state
+                                    .in_flight
+                                    .as_ref()
+                                    .is_some_and(|active| Arc::ptr_eq(active, &flight))
+                                {
+                                    state.in_flight = None;
+                                }
+                                if state.dirty_epoch == start_epoch {
+                                    state.clean_epoch = start_epoch;
+                                    state.last_clean_at = Some(now);
+                                }
+                            }
+                            flight.finish(RecoveryFlightOutcome::Completed);
+                            return Ok(());
+                        }
+                        Err(err) => {
+                            let message = err.to_string();
+                            if let Ok(mut state) = self.auto_recovery.state.lock() {
+                                if state
+                                    .in_flight
+                                    .as_ref()
+                                    .is_some_and(|active| Arc::ptr_eq(active, &flight))
+                                {
+                                    state.in_flight = None;
+                                }
+                                state.dirty_epoch = state.dirty_epoch.saturating_add(1);
+                            }
+                            flight.finish(RecoveryFlightOutcome::Failed(message));
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Atomically cancel the observed incarnation only in the authorized states.
     /// Lifecycle receipts remain durable for normal replay.
     pub async fn cancel_if(
@@ -792,6 +1055,7 @@ where
             .await?;
         if let CancelOutcome::Committed(job) = &outcome {
             runtime_job_dx::request_cancel(&self.in_flight, job_id, job.execution_epoch);
+            self.auto_recovery.note_recovery_needed();
         }
         Ok(outcome)
     }
@@ -802,7 +1066,10 @@ where
         };
         self.job_store.delete_steps(job_id).await?;
         runtime_job_dx::request_cancel(&self.in_flight, job_id, job.execution_epoch);
-        self.replay_lifecycle().await?;
+        if let Err(err) = self.replay_lifecycle().await {
+            self.auto_recovery.note_recovery_needed();
+            return Err(err);
+        }
         Ok(true)
     }
 
@@ -839,7 +1106,10 @@ where
             return Ok(false);
         };
         runtime_job_dx::request_cancel(&self.in_flight, job_id, job.execution_epoch);
-        self.replay_lifecycle().await?;
+        if let Err(err) = self.replay_lifecycle().await {
+            self.auto_recovery.note_recovery_needed();
+            return Err(err);
+        }
         self.metrics
             .incr_counter(metric_keys::JOB_DEAD_LETTER_TOTAL, 1);
         Ok(true)
@@ -1289,7 +1559,7 @@ where
         self.metrics
             .incr_counter(metric_keys::WORKER_PROCESS_ONCE_TOTAL, 1);
 
-        self.recover_stale(now).await?;
+        self.recover_stale_for_poll(now).await?;
         // Recovery commits inside the native lock at `clock.now()`, which can
         // be later than the caller's sample. A zero-delay retry is scheduled
         // at that later reading (`native_completion_atomicity`). Move forward
@@ -1308,6 +1578,9 @@ where
             );
             return Ok(None);
         };
+        // A newly leased job can expire (or be forced to expire with ttl=0); ensure the
+        // next poll does not skip stale-lease recovery based on a pre-lease clean sweep.
+        self.auto_recovery.note_recovery_needed();
 
         job.state = JobState::Running;
         job.started_at = job.started_at.or(Some(now));
@@ -1372,7 +1645,10 @@ where
                 self.job_store.delete_steps(&step_job_id).await?;
             }
             self.metrics.incr_counter(counter, 1);
-            self.replay_lifecycle().await?;
+            if let Err(err) = self.replay_lifecycle().await {
+                self.auto_recovery.note_recovery_needed();
+                return Err(err);
+            }
         }
 
         self.metrics.observe_duration_ms(
