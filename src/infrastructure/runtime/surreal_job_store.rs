@@ -1888,30 +1888,36 @@ impl SurrealJobStore {
                 UPDATE type::record($table,$id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false; \
             }; \
             COMMIT TRANSACTION;";
-        self.record_query();
-        let written = self
-            .db
-            .query(sql)
-            .bind(("receipt_table", "inbound_trigger".to_string()))
-            .bind(("receipt_id", receipt_id.clone()))
-            .bind(("receipt", body))
-            .bind((
-                "generation_table",
-                format!("{}_execution_generation", self.table),
-            ))
-            .bind(("table", self.table.clone()))
-            .bind(("id", record.job_id.clone()))
-            .bind(("data", record))
-            .await;
-        match written {
-            Err(err) if Self::already_exists_message(&err) => {}
-            Err(err) => return Err(Self::port_err("admit inbound", err)),
-            Ok(response) => {
-                if let Some(err) = Self::collect_response_errors(response)
-                    && !Self::already_exists_message(&err)
-                {
-                    return Err(Self::port_err("admit inbound", err));
+        for attempt in 0..8 {
+            self.record_query();
+            let written = self
+                .db
+                .query(sql)
+                .bind(("receipt_table", "inbound_trigger".to_string()))
+                .bind(("receipt_id", receipt_id.clone()))
+                .bind(("receipt", body.clone()))
+                .bind((
+                    "generation_table",
+                    format!("{}_execution_generation", self.table),
+                ))
+                .bind(("table", self.table.clone()))
+                .bind(("id", record.job_id.clone()))
+                .bind(("data", record.clone()))
+                .await;
+            match written {
+                Err(err) if Self::already_exists_message(&err) => break,
+                Err(err) if Self::is_retryable_tx_conflict(&err.to_string()) && attempt < 7 => {
+                    continue;
                 }
+                Err(err) => return Err(Self::port_err("admit inbound", err)),
+                Ok(response) => match Self::collect_response_errors(response) {
+                    None => break,
+                    Some(err) if Self::already_exists_message(&err) => break,
+                    Some(err) if Self::is_retryable_tx_conflict(&err) && attempt < 7 => {
+                        continue;
+                    }
+                    Some(err) => return Err(Self::port_err("admit inbound", err)),
+                },
             }
         }
 
