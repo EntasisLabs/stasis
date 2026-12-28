@@ -315,9 +315,13 @@ impl RuntimeFactory {
         #[cfg(target_arch = "wasm32")]
         let id_generator = id_generator.unwrap_or_else(Self::default_id_generator);
 
-        Ok(RuntimeComposition::Surreal(
-            SurrealRuntime::with_dependencies(db, clock, id_generator),
-        ))
+        let runtime = SurrealRuntime::with_dependencies(db, clock, id_generator);
+        runtime
+            .job_store
+            .ensure_execution_schema_initialized()
+            .await?;
+
+        Ok(RuntimeComposition::Surreal(runtime))
     }
 
     pub async fn build(config: RuntimeBackend) -> Result<RuntimeComposition> {

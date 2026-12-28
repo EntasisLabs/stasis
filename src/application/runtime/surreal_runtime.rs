@@ -120,4 +120,10 @@ impl
             crate::infrastructure::runtime::surreal_poison_store::SurrealPoisonStore::new(db),
         ))
     }
+
+    /// Bootstraps the Surreal execution schema, indexes, and legacy reconciliation
+    /// once for this runtime's store lifecycle.
+    pub async fn ensure_initialized(&self) -> crate::domain::errors::Result<()> {
+        self.job_store.ensure_execution_schema_initialized().await
+    }
 }

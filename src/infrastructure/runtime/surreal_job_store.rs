@@ -73,6 +73,10 @@ pub struct SurrealJobStore {
     table: String,
     clock: Arc<dyn Clock>,
     backoff_seed: Arc<std::sync::atomic::AtomicU64>,
+    schema_init: Arc<tokio::sync::OnceCell<()>>,
+    step_schema_init: Arc<tokio::sync::OnceCell<()>>,
+    schema_init_runs: Arc<std::sync::atomic::AtomicU64>,
+    query_count: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SurrealJobStore {
@@ -86,12 +90,63 @@ impl SurrealJobStore {
             table: table.into(),
             clock: Arc::new(SystemClock),
             backoff_seed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            schema_init: Arc::new(tokio::sync::OnceCell::new()),
+            step_schema_init: Arc::new(tokio::sync::OnceCell::new()),
+            schema_init_runs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            query_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Returns whether this store lifecycle has completed execution schema
+    /// initialization at least once.
+    pub fn is_execution_schema_initialized(&self) -> bool {
+        self.schema_init.initialized()
+    }
+
+    /// Number of times schema definition, indexing, and legacy migration
+    /// statements have been executed for this store lifecycle (shared across clones).
+    pub fn schema_initialization_count(&self) -> u64 {
+        self.schema_init_runs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Number of SurrealDB queries issued through this store lifecycle (shared across clones).
+    pub fn query_count(&self) -> u64 {
+        self.query_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn record_query(&self) {
+        self.query_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn is_valid_identifier(name: &str) -> bool {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    fn is_retryable_tx_conflict(message: &str) -> bool {
+        let lower = message.to_ascii_lowercase();
+        lower.contains("transaction can be retried")
+            || lower.contains("read or write conflict")
+            || lower.contains("transaction conflict")
+            || lower.contains("failed transaction")
+    }
+
+    fn state_str(state: JobState) -> &'static str {
+        match state {
+            JobState::Enqueued => "enqueued",
+            JobState::Leased => "leased",
+            JobState::Running => "running",
+            JobState::Succeeded => "succeeded",
+            JobState::Failed => "failed",
+            JobState::DeadLetter => "dead_letter",
+            JobState::Canceled => "canceled",
+        }
     }
 
     fn new_job_record(mut job: Job) -> Result<JobRecord> {
@@ -318,7 +373,8 @@ impl JobStore for SurrealJobStore {
     async fn insert(&self, job: Job) -> Result<()> {
         let job_id = job.id.clone();
         let record = Self::new_job_record(job)?;
-        self.initialize_execution_schema().await?;
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         let response = self
             .db
             .query(format!("BEGIN TRANSACTION; {INSERT_JOB} COMMIT TRANSACTION;"))
@@ -362,7 +418,8 @@ impl JobStore for SurrealJobStore {
         }
         let fire_key = job.idempotency_key.clone();
         let record = Self::new_job_record(job)?;
-        self.initialize_execution_schema().await?;
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         // The stores in a runtime are paired on the same namespace/database.
         // Publish on the job store's session in one database transaction.
         // An existing fire key still advances cadence and does not insert again.
@@ -412,6 +469,7 @@ COMMIT TRANSACTION;
             .checked_add(1)
             .ok_or_else(|| Self::port_err("save", "version exhausted"))?;
         let record: JobRecord = job.into();
+        self.record_query();
         let mut response = self.db.query("BEGIN TRANSACTION; LET $current = SELECT * FROM ONLY type::record($table,$id); LET $saved = UPDATE type::record($table, $id) CONTENT $data WHERE (version ?? 0) = $version AND (execution_epoch ?? 0) = $epoch AND (incarnation ?? 0) = $data.incarnation AND (terminal_cycle ?? 0) = $data.terminal_cycle AND (state != 'dead_letter' OR $data.state != 'enqueued' OR (terminal_cycle ?? 0) > 0) AND $data.state NOT IN ['succeeded','failed','dead_letter','canceled'] AND (state NOT IN ['succeeded','failed','dead_letter','canceled'] OR (state = 'dead_letter' AND $data.state = 'enqueued')) AND ($data.lease_owner = lease_owner OR ($data.lease_owner = NONE AND lease_owner = NONE)) AND (($data.lease_expires_at = lease_expires_at) OR ($data.lease_expires_at = NONE AND lease_expires_at = NONE)) AND (($data.heartbeat_at = heartbeat_at) OR ($data.heartbeat_at = NONE AND heartbeat_at = NONE)) AND (state NOT IN ['leased','running'] OR lease_expires_at > time::now()) AND ($data.state != 'running' OR state IN ['leased','running']) RETURN AFTER; IF array::len($saved) > 0 { UPDATE type::record($table,$id) SET terminal_cycle = IF $current.state = 'dead_letter' AND $data.state = 'enqueued' { $current.terminal_cycle + 1 } ELSE { $current.terminal_cycle ?? 0 }, wakeup_pending = $current.wakeup_pending ?? false, scheduled_at = IF ($current.wakeup_pending ?? false) { $current.scheduled_at } ELSE { $data.scheduled_at }; }; RETURN $saved; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone())).bind(("id", record.job_id.clone()))
             .bind(("version", expected)).bind(("epoch", record.execution_epoch)).bind(("data", record))
@@ -432,12 +490,14 @@ COMMIT TRANSACTION;
         Ok(())
     }
     async fn wake_incarnation(&self, job_id: &str, incarnation: u64) -> Result<()> {
+        self.record_query();
         self.db.query("UPDATE type::record($table,$id) SET scheduled_at = time::now(), wakeup_pending = state IN ['leased','running'] WHERE state IN ['enqueued','leased','running'] AND incarnation = $incarnation AND $incarnation > 0")
             .bind(("table",self.table.clone())).bind(("id",job_id.to_string())).bind(("incarnation",incarnation))
             .await.map_err(|e|Self::port_err("incarnation wakeup",e))?.check().map_err(|e|Self::port_err("incarnation wakeup",e))?;
         Ok(())
     }
     async fn wake_execution(&self, job_id: &str) -> Result<()> {
+        self.record_query();
         self.db.query("UPDATE type::record($table,$id) SET scheduled_at = time::now(), wakeup_pending = state IN ['leased','running'] WHERE state IN ['enqueued','leased','running']")
             .bind(("table",self.table.clone())).bind(("id",job_id.to_string())).await
             .map_err(|e|Self::port_err("atomic wakeup",e))?.check().map_err(|e|Self::port_err("atomic wakeup",e))?;
@@ -451,6 +511,7 @@ COMMIT TRANSACTION;
         self.commit_native(snapshot, outcome, false).await
     }
     async fn recover_execution(&self, snapshot: &Job) -> Result<CommitResult> {
+        self.ensure_execution_schema_initialized().await?;
         self.commit_native(
             snapshot,
             JobExecutionOutcome::RetryableFailure {
@@ -475,6 +536,7 @@ COMMIT TRANSACTION;
         } else {
             "LET $native_now = time::now(); UPDATE type::record($table, $id) SET heartbeat_at = $native_now, lease_expires_at = $native_now + $ttl WHERE lease_owner = $owner AND execution_epoch = $epoch AND version = $version AND state IN ['leased','running'] AND lease_expires_at > time::now() RETURN AFTER"
         };
+        self.record_query();
         let mut response = self
             .db
             .query(sql)
@@ -529,6 +591,7 @@ COMMIT TRANSACTION;
         grant: &ExecutionGrant,
         evidence_json: String,
     ) -> Result<CommitResult> {
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $old = SELECT * FROM ONLY type::record($table, $id); LET $decision = IF $old = NONE OR $old.owner != $owner OR $old.epoch != $epoch OR $old.version != $version { 'stale' } ELSE IF $old.evidence_json != NONE { IF $old.evidence_json = $evidence { 'same' } ELSE { 'conflict' } } ELSE { 'committed' }; IF $decision = 'committed' { UPDATE type::record($table, $id) SET evidence_json = $evidence, acknowledged_at = time::now(); }; RETURN $decision; COMMIT TRANSACTION;")
             .bind(("table", self.cleanup_table())).bind(("id", format!("{}:execution:{}", grant.job_id, grant.epoch)))
             .bind(("owner", grant.owner.clone())).bind(("epoch", grant.epoch)).bind(("version", grant.version)).bind(("evidence", evidence_json))
@@ -594,6 +657,7 @@ COMMIT TRANSACTION;
             })
             .transpose()?;
         let child_id = child.as_ref().map(|j| j.id.clone());
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $parent = SELECT * FROM ONLY type::record($table, $parent_id); LET $record = SELECT * FROM ONLY type::record('job_continuation', $id); LET $receipts = SELECT * FROM type::table($receipt_table) WHERE job_snapshot.job_id = $parent_id AND job_snapshot.version = $version AND job_snapshot.execution_epoch = $epoch AND job_snapshot.incarnation = $incarnation AND job_snapshot.terminal_cycle = $cycle AND job_snapshot.state = $parent_state AND job_snapshot.state IN ['succeeded','failed','dead_letter','canceled']; LET $valid = (($parent != NONE AND $parent.version = $version AND $parent.execution_epoch = $epoch AND $parent.state = $parent_state AND $parent.state IN ['succeeded','failed','dead_letter','canceled'] AND ($parent.incarnation ?? 0) = $incarnation AND ($parent.terminal_cycle ?? 0) = $cycle) OR array::len($receipts) > 0) AND $record != NONE AND $record.parent_job_id = $parent_id AND ($record.parent_incarnation ?? 0) = $incarnation AND $cycle > 0 AND ($record.parent_terminal_cycle ?? 0) = $cycle AND $record.parent_version_floor != NONE AND $record.parent_version_floor = $floor AND $version >= $record.parent_version_floor AND $record.status IN ['pending','settling'] AND (($child != NONE) = ($record.trigger = 'any_terminal' OR ($record.trigger = 'succeeded' AND $parent_state = 'succeeded') OR ($record.trigger = 'canceled' AND $parent_state = 'canceled') OR ($record.trigger = 'failed' AND $parent_state IN ['failed','dead_letter']))); IF $valid { IF $child != NONE { LET $generation = UPSERT type::record($generation_table,$child_id) SET epoch = (epoch ?? 0) + 1 RETURN AFTER; CREATE type::record($table, $child_id) CONTENT $child; UPDATE type::record($table,$child_id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false, execution_epoch = 0, version = 0, lease_owner = NONE, lease_expires_at = NONE, heartbeat_at = NONE; }; UPDATE type::record('job_continuation', $id) SET status = IF $child != NONE { 'materialized' } ELSE { 'discarded' }, child_job_id = $child_id, parent_output_json = $detail, claim_token = NONE; }; RETURN IF $valid { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone())).bind(("receipt_table",self.receipt_table())).bind(("parent_state",JobRecord::from(parent.clone()).state)).bind(("parent_id", parent.id.clone())).bind(("id", record.id))
             .bind(("cycle", parent.terminal_cycle)).bind(("floor", record.parent_version_floor)).bind(("version", parent.version)).bind(("epoch", parent.execution_epoch)).bind(("incarnation",parent.incarnation)).bind(("generation_table",format!("{}_execution_generation",self.table))).bind(("child_id", child_id))
@@ -608,6 +672,7 @@ COMMIT TRANSACTION;
         if wait.job_id != grant.job_id {
             return Err(Self::port_err("wait", "wrong job"));
         }
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); IF $job = NONE OR $job.lease_owner != $owner OR $job.execution_epoch != $epoch OR $job.version != $version OR $job.state NOT IN ['leased','running'] OR $job.lease_expires_at <= time::now() OR $job.incarnation != $data.incarnation OR $data.incarnation = 0 { THROW 'stale execution wait'; }; LET $legacy = SELECT * FROM durable_wait WHERE job_id = $id AND (incarnation ?? 0) = 0; IF array::len($legacy) > 0 { THROW 'legacy wait identity requires reconciliation'; }; LET $old = SELECT * FROM ONLY type::record('durable_wait',$wait_id); IF $old = NONE { CREATE type::record('durable_wait',$wait_id) CONTENT $data; }; LET $wait = SELECT * FROM ONLY type::record('durable_wait',$wait_id); IF $wait.job_id != $id OR $wait.incarnation != $job.incarnation { THROW 'wait identity conflict'; }; IF $wait.status = 'pending' { IF $old != NONE AND $wait.deadline_at != NONE AND $wait.deadline_at <= time::now() { UPDATE type::record('durable_wait',$wait_id) SET status = 'timed_out', updated_at = time::now(); } ELSE { LET $retired = SELECT * FROM durable_wait WHERE job_id = $id AND incarnation != $wait.incarnation; LET $consumed = array::flatten($retired.consumed_signal_ids); LET $signal = SELECT * FROM durable_signal WHERE signal_type = $wait.signal_type AND correlation_key = $wait.correlation_key AND signal_id NOT IN $wait.consumed_signal_ids AND signal_id NOT IN $consumed AND (target_incarnations = NONE OR $target IN target_incarnations) ORDER BY created_at ASC LIMIT 1; IF array::len($signal) > 0 { UPDATE type::record('durable_wait',$wait_id) SET status = 'signaled', signal_payload = $signal[0].payload_json, consumed_signal_ids += $signal[0].signal_id, updated_at = time::now(); }; }; }; RETURN SELECT * FROM type::record('durable_wait',$wait_id); COMMIT TRANSACTION;")
             .bind(("table", self.table.clone())).bind(("id",grant.job_id.clone())).bind(("owner",grant.owner.clone()))
             .bind(("epoch",grant.epoch)).bind(("version",grant.version)).bind(("wait_id",wait.wait_id.clone())).bind(("target",wait.target_identity())).bind(("data",WaitRow::from(wait)))
@@ -623,7 +688,7 @@ COMMIT TRANSACTION;
         Err(Self::port_err("atomic wait", "missing wait response"))
     }
     async fn fail_execution(&self, job_id: &str) -> Result<Option<Job>> {
-        self.initialize_execution_schema().await?;
+        self.ensure_execution_schema_initialized().await?;
         let Some(current) = self
             .get(job_id)
             .await?
@@ -644,6 +709,7 @@ COMMIT TRANSACTION;
             acknowledged_at: None,
             retained_at: Some(self.clock.now()),
         });
+        self.record_query();
         let response = self
             .db
             .query(execution_transactions::CANCEL_EXECUTION)
@@ -681,6 +747,7 @@ COMMIT TRANSACTION;
         job_id: &str,
         epoch: u64,
     ) -> Result<Option<ExecutionReceipt>> {
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT * FROM type::record($table,$id)")
@@ -696,6 +763,7 @@ COMMIT TRANSACTION;
         row.map(|r| r.decode()).transpose()
     }
     async fn cleanup_receipt(&self, job_id: &str, epoch: u64) -> Result<Option<CleanupRecord>> {
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT * FROM type::record($table,$id)")
@@ -729,12 +797,14 @@ COMMIT TRANSACTION;
         if observation.len() > 65536 {
             return Ok(CommitResult::Conflict);
         }
+        self.record_query();
         let response=self.db.query("BEGIN TRANSACTION; LET $old = SELECT * FROM ONLY type::record($table,$id); LET $observations = $old.return_observations ?? []; LET $decision = IF $old = NONE OR $old.owner != $owner OR $old.epoch != $epoch OR $old.version != $version { 'stale' } ELSE IF $observation IN $observations { 'same' } ELSE IF array::len($observations) >= 8 { 'conflict' } ELSE { 'committed' }; IF $decision = 'committed' { UPDATE type::record($table,$id) SET return_observations = array::append($observations,$observation); }; RETURN $decision; COMMIT TRANSACTION;")
             .bind(("table",self.cleanup_table())).bind(("id",format!("{}:execution:{}",grant.job_id,grant.epoch))).bind(("owner",grant.owner.clone())).bind(("epoch",grant.epoch)).bind(("version",grant.version)).bind(("observation",observation))
             .await.map_err(|e|Self::port_err("cleanup observation",e))?;
         Self::decision(response)
     }
     async fn get(&self, id: &str) -> Result<Option<Job>> {
+        self.record_query();
         let mut response = match self
             .db
             .query("SELECT * FROM type::record($table, $id)")
@@ -775,8 +845,9 @@ COMMIT TRANSACTION;
         worker: &WorkerCapabilities,
     ) -> Result<Option<Job>> {
         // Retry candidate selection a few times in case another worker wins the CAS update.
-        self.initialize_execution_schema().await?;
-        for _ in 0..5 {
+        self.ensure_execution_schema_initialized().await?;
+        for _ in 0..8 {
+            self.record_query();
             let mut candidate_response = self
                 .db
                 .query(
@@ -809,7 +880,8 @@ COMMIT TRANSACTION;
                 if !existing.placement.matches(worker) {
                     continue;
                 }
-                let response = self
+                self.record_query();
+                let response = match self
                     .db
                     .query(execution_transactions::ACQUIRE_EXECUTION)
                     .bind(("table", self.table.clone()))
@@ -827,10 +899,16 @@ COMMIT TRANSACTION;
                         std::time::Duration::from_secs(lease_seconds.max(0) as u64),
                     ))
                     .await
-                    .map_err(|e| Self::port_err("acquire execution", e))?;
-                let mut response = response
-                    .check()
-                    .map_err(|e| Self::port_err("acquire execution", e))?;
+                {
+                    Ok(response) => response,
+                    Err(e) if Self::is_retryable_tx_conflict(&e.to_string()) => continue,
+                    Err(e) => return Err(Self::port_err("acquire execution", e)),
+                };
+                let mut response = match response.check() {
+                    Ok(response) => response,
+                    Err(e) if Self::is_retryable_tx_conflict(&e.to_string()) => continue,
+                    Err(e) => return Err(Self::port_err("acquire execution", e)),
+                };
                 let mut row = None;
                 for index in 0..response.num_statements() {
                     if let Ok(records) = response.take::<Vec<JobRecord>>(index)
@@ -862,6 +940,7 @@ COMMIT TRANSACTION;
         ))
     }
     async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<Job>> {
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT * FROM type::table($table) WHERE idempotency_key = $key")
@@ -897,10 +976,12 @@ COMMIT TRANSACTION;
         SurrealJobStore::submit_job_atomic(self, submission).await
     }
     async fn list_by_state(&self, state: JobState) -> Result<Vec<Job>> {
+        self.record_query();
         let mut response = match self
             .db
-            .query("SELECT * FROM type::table($table)")
+            .query("SELECT * FROM type::table($table) WHERE state = $state")
             .bind(("table", self.table.clone()))
+            .bind(("state", Self::state_str(state)))
             .await
         {
             Ok(response) => response,
@@ -924,7 +1005,7 @@ COMMIT TRANSACTION;
             }
         };
 
-        let mut jobs = Vec::new();
+        let mut jobs = Vec::with_capacity(rows.len());
         for row in rows {
             let job = Job::try_from(row)?;
             if job.state == state {
@@ -936,33 +1017,39 @@ COMMIT TRANSACTION;
     }
 
     async fn list_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Job>> {
-        let mut response = match self
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
+        // Split by equality on `state` inside one round-trip so SurrealDB 4.1.0 uses
+        // a bounded composite IndexScan on `(state, lease_expires_at)` for `<= $now`
+        // while excluding missing, NONE, and NULL expiration values.
+        let mut response = self
             .db
-            .query("SELECT * FROM type::table($table)")
+            .query(
+                "SELECT * FROM type::table($table) \
+                 WHERE state = 'leased' \
+                   AND lease_expires_at IS NOT NONE \
+                   AND lease_expires_at IS NOT NULL \
+                   AND lease_expires_at <= $now; \
+                 SELECT * FROM type::table($table) \
+                 WHERE state = 'running' \
+                   AND lease_expires_at IS NOT NONE \
+                   AND lease_expires_at IS NOT NULL \
+                   AND lease_expires_at <= $now;",
+            )
             .bind(("table", self.table.clone()))
+            .bind(("now", now))
             .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                let message = err.to_string();
-                if message.contains("does not exist") && message.contains(&self.table) {
-                    return Ok(Vec::new());
-                }
-                return Err(Self::port_err("list expired leases", err));
-            }
-        };
-        let rows: Vec<JobRecord> = match response.take(0) {
-            Ok(rows) => rows,
-            Err(err) => {
-                let message = err.to_string();
-                if message.contains("does not exist") && message.contains(&self.table) {
-                    return Ok(Vec::new());
-                }
-                return Err(Self::port_err("decode expired leases", err));
-            }
-        };
-        let mut jobs = Vec::new();
-        for row in rows {
+            .map_err(|err| Self::port_err("list expired leases", err))?
+            .check()
+            .map_err(|err| Self::port_err("list expired leases", err))?;
+        let leased_rows: Vec<JobRecord> = response
+            .take(0)
+            .map_err(|err| Self::port_err("decode expired leases", err))?;
+        let running_rows: Vec<JobRecord> = response
+            .take(1)
+            .map_err(|err| Self::port_err("decode expired leases", err))?;
+        let mut jobs = Vec::with_capacity(leased_rows.len() + running_rows.len());
+        for row in leased_rows.into_iter().chain(running_rows) {
             let job = Job::try_from(row)?;
             if matches!(job.state, JobState::Leased | JobState::Running)
                 && job
@@ -978,8 +1065,8 @@ COMMIT TRANSACTION;
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {
-        self.initialize_execution_schema().await?;
-        self.ensure_step_tables().await?;
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE state IN ['succeeded','failed','dead_letter','canceled'] RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table($idem_table) WHERE job_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
             .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("idem_table",self.idempotency_table())).bind(("id",id.to_string()))
             .await.map_err(|e|Self::port_err("atomic delete",e))?;
@@ -987,12 +1074,19 @@ COMMIT TRANSACTION;
     }
 
     async fn prune_terminal_before(&self, cutoff: DateTime<Utc>) -> Result<usize> {
-        self.initialize_execution_schema().await?;
-        self.ensure_step_tables().await?;
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         let mut response = self
             .db
-            .query("SELECT * FROM type::table($table)")
+            .query(
+                "SELECT * FROM type::table($table) \
+                 WHERE state IN ['succeeded', 'failed', 'dead_letter', 'canceled'] \
+                   AND finished_at IS NOT NONE \
+                   AND finished_at IS NOT NULL \
+                   AND finished_at <= $cutoff",
+            )
             .bind(("table", self.table.clone()))
+            .bind(("cutoff", cutoff))
             .await
             .map_err(|e| Self::port_err("list jobs for prune", e))?;
 
@@ -1009,6 +1103,7 @@ COMMIT TRANSACTION;
             );
             let old_enough = job.finished_at.map(|t| t <= cutoff).unwrap_or(false);
             if terminal && old_enough {
+                self.record_query();
                 let response=self.db.query("BEGIN TRANSACTION; LET $deleted = DELETE type::record($table,$id) WHERE version = $version AND execution_epoch = $epoch AND (incarnation ?? 0) = $incarnation AND state IN ['succeeded','failed','dead_letter','canceled'] AND finished_at <= $cutoff RETURN BEFORE; IF array::len($deleted) > 0 { DELETE type::table($staged_table) WHERE parent_id = $id; DELETE type::table($idem_table) WHERE job_id = $id; DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id); }; RETURN IF array::len($deleted) > 0 { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
                     .bind(("table",self.table.clone())).bind(("staged_table",format!("{}_execution_staged",self.table))).bind(("idem_table",self.idempotency_table())).bind(("id",row.job_id)).bind(("version",job.version)).bind(("epoch",job.execution_epoch)).bind(("incarnation",job.incarnation)).bind(("cutoff",cutoff))
                     .await.map_err(|e|Self::port_err("atomic retention prune",e))?;
@@ -1027,6 +1122,7 @@ COMMIT TRANSACTION;
         receipt_cutoff: DateTime<Utc>,
         cleanup_cutoff: DateTime<Utc>,
     ) -> Result<(usize, usize)> {
+        self.ensure_execution_schema_initialized().await?;
         let deleted_receipts = self
             .delete_retained(&self.receipt_table(), receipt_cutoff)
             .await?;
@@ -1046,6 +1142,7 @@ COMMIT TRANSACTION;
 
     async fn step_generation(&self, job_id: &str) -> Result<u64> {
         self.ensure_step_tables().await?;
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT generation FROM ONLY type::record('job_step_scope', $id)")
@@ -1067,6 +1164,7 @@ COMMIT TRANSACTION;
         let generation = self.step_generation(&grant.job_id).await?;
         let step_id =
             crate::domain::runtime::step::step_storage_id(&grant.job_id, generation, name);
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); IF $job = NONE OR $job.lease_owner != $owner OR $job.execution_epoch != $epoch OR $job.version != $version OR $job.state NOT IN ['leased','running'] OR $job.lease_expires_at <= time::now() { THROW 'stale execution step'; }; SELECT * FROM job_step WHERE step_id = $step_id; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone()))
             .bind(("id", grant.job_id.clone()))
@@ -1112,6 +1210,7 @@ COMMIT TRANSACTION;
             attempt,
             execution_epoch: grant.epoch,
         });
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); IF $job = NONE OR $job.lease_owner != $owner OR $job.execution_epoch != $epoch OR $job.version != $version OR $job.state NOT IN ['leased','running'] OR $job.lease_expires_at <= time::now() { THROW 'stale execution step'; }; LET $scope = SELECT * FROM ONLY type::record('job_step_scope', $id); LET $generation = $scope.generation ?? 0; IF $generation != $expected { THROW 'stale step generation'; }; LET $existing = (SELECT * FROM job_step WHERE step_id = $step_id)[0]; IF $existing = NONE { CREATE job_step CONTENT $data; }; SELECT * FROM job_step WHERE step_id = $step_id; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone()))
             .bind(("id", grant.job_id.clone()))
@@ -1131,6 +1230,7 @@ COMMIT TRANSACTION;
         job_id: &str,
     ) -> Result<Vec<crate::domain::runtime::step::StepRecord>> {
         self.ensure_step_tables().await?;
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT * FROM job_step WHERE job_id = $id")
@@ -1152,6 +1252,7 @@ COMMIT TRANSACTION;
 
     async fn delete_steps(&self, job_id: &str) -> Result<()> {
         self.ensure_step_tables().await?;
+        self.record_query();
         self.db
             .query("DELETE type::table('job_step') WHERE job_id = $id; DELETE type::record('job_step_scope', $id);")
             .bind(("id", job_id.to_string()))
@@ -1200,6 +1301,7 @@ COMMIT TRANSACTION;
             .checked_add(1)
             .ok_or_else(|| Self::port_err("replay", "version exhausted"))?;
         let record: JobRecord = job.into();
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $current = SELECT * FROM ONLY type::record($table, $id); IF $current = NONE OR $current.state != 'dead_letter' OR ($current.version ?? 0) != $version OR ($current.terminal_cycle ?? 0) = 0 { RETURN 'stale'; }; UPDATE type::record($table, $id) CONTENT $data; IF $reset { DELETE type::table('job_step') WHERE job_id = $id; LET $scope = SELECT * FROM ONLY type::record('job_step_scope', $id); UPSERT type::record('job_step_scope', $id) SET generation = ($scope.generation ?? 0) + 1; }; RETURN 'committed'; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone()))
             .bind(("id", job_id.to_string()))
@@ -1378,50 +1480,106 @@ impl CleanupDbRecord {
 }
 impl SurrealJobStore {
     async fn ensure_step_tables(&self) -> Result<()> {
-        self.db
-            .query("DEFINE TABLE IF NOT EXISTS job_step SCHEMALESS; DEFINE TABLE IF NOT EXISTS job_step_scope SCHEMALESS;")
+        self.step_schema_init
+            .get_or_try_init(|| async {
+                self.record_query();
+                self.db
+                    .query(
+                        "DEFINE TABLE IF NOT EXISTS job_step SCHEMALESS; \
+                         DEFINE TABLE IF NOT EXISTS job_step_scope SCHEMALESS;",
+                    )
+                    .await
+                    .map_err(|e| Self::port_err("step schema", e))?
+                    .check()
+                    .map_err(|e| Self::port_err("step schema", e))?;
+                Ok(())
+            })
             .await
-            .map_err(|err| Self::port_err("step schema", err))?
-            .check()
-            .map_err(|err| Self::port_err("step schema", err))?;
-        Ok(())
+            .copied()
     }
 
     fn idempotency_table(&self) -> String {
         format!("{}_idempotency", self.table)
     }
 
+    /// Ensures execution tables, indexes, incarnation migration, and legacy
+    /// identity reconciliation have succeeded at least once for this store
+    /// lifecycle.
+    ///
+    /// Initialization state is shared across cloned store handles and isolated
+    /// per store instance (and therefore per independent database, namespace,
+    /// and custom table). Concurrent callers coalesce onto one in-flight
+    /// attempt; failed or cancelled attempts leave the store uninitialized so
+    /// subsequent callers can retry.
+    pub async fn ensure_execution_schema_initialized(&self) -> Result<()> {
+        self.schema_init
+            .get_or_try_init(|| async { self.run_initialize_execution_schema().await })
+            .await
+            .copied()
+    }
+
+    /// Explicitly runs execution schema definition, index creation, incarnation
+    /// migration, and legacy identity reconciliation, then records this store
+    /// lifecycle as initialized on success.
     pub async fn initialize_execution_schema(&self) -> Result<()> {
+        self.run_initialize_execution_schema().await?;
+        let _ = self.schema_init.set(());
+        Ok(())
+    }
+
+    async fn run_initialize_execution_schema(&self) -> Result<()> {
+        let table = self.table.clone();
+        let receipt_table = self.receipt_table();
+        let cleanup_table = self.cleanup_table();
+        let idempotency_table = self.idempotency_table();
+        let generation_table = format!("{table}_execution_generation");
+        let staged_table = format!("{table}_execution_staged");
         let names = [
-            self.table.clone(),
-            self.receipt_table(),
-            self.cleanup_table(),
-            self.idempotency_table(),
-            format!("{}_execution_generation", self.table),
-            format!("{}_execution_staged", self.table),
+            table.clone(),
+            receipt_table.clone(),
+            cleanup_table,
+            idempotency_table,
+            generation_table.clone(),
+            staged_table.clone(),
             "job_attempt".into(),
             "outbox_event".into(),
             "job_continuation".into(),
             "durable_wait".into(),
             "durable_signal".into(),
+            "job_step".into(),
+            "job_step_scope".into(),
+            "inbound_trigger".into(),
         ];
         let mut sql = String::new();
-        for table in names {
-            if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        for name in &names {
+            if !Self::is_valid_identifier(name) {
                 return Err(Self::port_err("schema", "invalid native table identifier"));
             }
-            sql.push_str(&format!("DEFINE TABLE IF NOT EXISTS {table} SCHEMALESS; "));
+            sql.push_str(&format!("DEFINE TABLE IF NOT EXISTS {name} SCHEMALESS; "));
         }
+        sql.push_str(&format!(
+            "DEFINE INDEX IF NOT EXISTS idx_{table}_state_lease_expires ON TABLE {table} COLUMNS state, lease_expires_at; \
+             DEFINE INDEX IF NOT EXISTS idx_{table}_queue_state_sched ON TABLE {table} COLUMNS queue, state, scheduled_at; \
+             DEFINE INDEX IF NOT EXISTS idx_{table}_idempotency_key ON TABLE {table} COLUMNS idempotency_key; \
+             DEFINE INDEX IF NOT EXISTS idx_{receipt_table}_delivered ON TABLE {receipt_table} COLUMNS delivered; \
+             DEFINE INDEX IF NOT EXISTS idx_{staged_table}_parent_epoch ON TABLE {staged_table} COLUMNS parent_id, epoch; "
+        ));
+        self.schema_init_runs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.record_query();
         self.db
             .query(sql)
             .await
             .map_err(|e| Self::port_err("native schema", e))?
             .check()
             .map_err(|e| Self::port_err("native schema", e))?;
+        let _ = self.step_schema_init.set(());
         // Upgrade pre-incarnation rows atomically, including never-leased jobs.
         // Retained generation counters and old receipts are never deleted or reused.
+        self.record_query();
         self.db.query("BEGIN TRANSACTION; LET $legacy = SELECT * FROM type::table($table) WHERE (incarnation ?? 0) = 0; FOR $job IN $legacy { LET $generation = UPSERT type::record($generation_table,$job.job_id) SET epoch = math::max([epoch ?? 0,$job.execution_epoch ?? 0]) + 1 RETURN AFTER; UPDATE type::record($table,$job.job_id) SET incarnation = $generation[0].epoch, wakeup_pending = false WHERE (incarnation ?? 0) = 0; }; COMMIT TRANSACTION;")
-            .bind(("table",self.table.clone())).bind(("generation_table",format!("{}_execution_generation",self.table)))
+            .bind(("table", table))
+            .bind(("generation_table", generation_table))
             .await.map_err(|e|Self::port_err("native incarnation migration",e))?.check().map_err(|e|Self::port_err("native incarnation migration",e))?;
         self.reconcile_legacy_identity().await?;
         Ok(())
@@ -1458,6 +1616,7 @@ FOR $edge IN $edges {
 };
 COMMIT TRANSACTION;
 "#;
+        self.record_query();
         let mut response = self
             .db
             .query(sql)
@@ -1504,6 +1663,7 @@ COMMIT TRANSACTION;
         );
         let key = format!("{}:execution:{}", snapshot.id, grant.epoch);
         let receipt = ReceiptRecord::from_receipt(&key, &p.receipt)?;
+        self.record_query();
         let response = self
             .db
             .query(execution_transactions::COMMIT_EXECUTION)
@@ -1562,6 +1722,7 @@ COMMIT TRANSACTION;
         format!("{}_execution_receipt", self.table)
     }
     async fn delete_retained(&self, table: &str, cutoff: DateTime<Utc>) -> Result<usize> {
+        self.record_query();
         let mut response = self
             .db
             .query("LET $rows = DELETE type::table($table) WHERE retained_at != NONE AND retained_at <= $cutoff RETURN BEFORE; RETURN array::len($rows);")
@@ -1605,6 +1766,8 @@ COMMIT TRANSACTION;
         Err(Self::port_err("execution transaction", "missing decision"))
     }
     pub async fn pending_lifecycle(&self) -> Result<Vec<(String, ExecutionReceipt)>> {
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         let mut response = self
             .db
             .query("SELECT * FROM type::table($table) WHERE delivered = false")
@@ -1625,6 +1788,8 @@ COMMIT TRANSACTION;
             .collect()
     }
     pub async fn mark_lifecycle_delivered(&self, key: &str, digest: &str) -> Result<()> {
+        self.ensure_execution_schema_initialized().await?;
+        self.record_query();
         self.db
             .query("UPDATE type::record($table, $id) SET delivered = true WHERE digest = $digest")
             .bind(("table", self.receipt_table()))
@@ -1670,6 +1835,7 @@ impl SurrealJobStore {
             continuation_data,
             event_data,
         };
+        self.record_query();
         let response = self.db.query("BEGIN TRANSACTION; LET $job = SELECT * FROM ONLY type::record($table, $id); LET $pending = SELECT count() AS n FROM type::table($staged_table) WHERE parent_id = $id AND epoch = $epoch GROUP ALL; LET $valid = $job != NONE AND $job.lease_owner = $owner AND $job.execution_epoch = $epoch AND $job.version = $version AND $job.state IN ['leased','running'] AND $job.lease_expires_at > time::now() AND ($pending[0].n ?? 0) < 128 AND ($data.kind != 'continuation' OR ($data.continuation_data.parent_incarnation = $job.incarnation AND $data.continuation_data.parent_version_floor = $job.version AND $job.terminal_cycle > 0 AND $data.continuation_data.parent_terminal_cycle = $job.terminal_cycle)); IF $valid { CREATE type::record($staged_table, $key) CONTENT $data; }; RETURN IF $valid { 'committed' } ELSE { 'stale' }; COMMIT TRANSACTION;")
             .bind(("table", self.table.clone())).bind(("staged_table", staged_table)).bind(("id", grant.job_id.clone()))
             .bind(("owner", grant.owner.clone())).bind(("epoch", grant.epoch)).bind(("version", grant.version))
@@ -1693,13 +1859,7 @@ impl SurrealJobStore {
         use crate::infrastructure::runtime::surreal_inbound_trigger_store::receipt_record_id;
 
         job.normalize_new()?;
-        self.initialize_execution_schema().await?;
-        self.db
-            .query("DEFINE TABLE IF NOT EXISTS inbound_trigger SCHEMALESS;")
-            .await
-            .map_err(|err| Self::port_err("define inbound trigger", err))?
-            .check()
-            .map_err(|err| Self::port_err("define inbound trigger", err))?;
+        self.ensure_execution_schema_initialized().await?;
 
         let offered_id = job.id.clone();
         let receipt_id = receipt_record_id(&receipt.idempotency_key);
@@ -1728,6 +1888,7 @@ impl SurrealJobStore {
                 UPDATE type::record($table,$id) SET incarnation = $generation[0].epoch, terminal_cycle = 1, wakeup_pending = false; \
             }; \
             COMMIT TRANSACTION;";
+        self.record_query();
         let written = self
             .db
             .query(sql)
@@ -1800,7 +1961,7 @@ impl SurrealJobStore {
 
         validate_job_id(&submission.job.id)?;
         let record = Self::new_job_record(submission.job.clone())?;
-        self.initialize_execution_schema().await?;
+        self.ensure_execution_schema_initialized().await?;
 
         let idem_record_id = receipt_record_id(&submission.job.idempotency_key);
         let idem_table = self.idempotency_table();
@@ -1817,6 +1978,7 @@ impl SurrealJobStore {
                 idempotency_key: submission.job.idempotency_key.clone(),
                 job_id: submission.job.id.clone(),
             };
+            self.record_query();
             let result = if submission.explicit_idempotency_key {
                 let sql = format!(
                     "BEGIN TRANSACTION; \
@@ -1928,6 +2090,7 @@ impl SurrealJobStore {
                     // A concurrent delete may have removed the job row after our transaction
                     // collided, or an orphaned claim remained. Reap orphan claim if absent.
                     if submission.explicit_idempotency_key {
+                        self.record_query();
                         let _ = self
                             .db
                             .query("DELETE type::record($idem_table, $idem_record_id);")
@@ -1955,7 +2118,7 @@ impl SurrealJobStore {
         fence: Option<(&str, Option<u32>, Option<u64>)>,
         condition: Option<(u64, &[JobState])>,
     ) -> Result<CancelOutcome> {
-        self.initialize_execution_schema().await?;
+        self.ensure_execution_schema_initialized().await?;
         for _ in 0..6 {
             let Some(current) = self.get(job_id).await? else {
                 return Ok(CancelOutcome::Missing);
@@ -1981,6 +2144,7 @@ impl SurrealJobStore {
                 retained_at: Some(self.clock.now()),
             });
             let cleanup = cleanup.map(CleanupDbRecord::from_cleanup).transpose()?;
+            self.record_query();
             let result = self
                 .db
                 .query(execution_transactions::CANCEL_EXECUTION)
